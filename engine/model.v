@@ -9,8 +9,14 @@ enum RopeLayout {
 	split_half
 }
 
-const grouped_attention_architectures = ['exaone', 'internlm2', 'maincoder', 'qwen', 'seed_oss',
-	'xverse']
+const grouped_attention_architectures = ['apertus', 'arcee', 'chatglm', 'ernie4_5', 'exaone', 'glm4',
+	'internlm2', 'maincoder', 'plamo', 'qwen', 'seed_oss', 'smollm3', 'xverse']
+
+enum ParallelFfn {
+	none
+	attention_input
+	layer_input
+}
 
 struct Config {
 	dim                int
@@ -29,6 +35,9 @@ struct Config {
 	rope_width         int
 	rope_layout        RopeLayout
 	qk_norm_after_rope bool
+	fused_ffn          bool
+	parallel_ffn       ParallelFfn
+	rope_skip_interval int
 	bitnet             bool
 	phi3               bool
 	phi3_rope          Phi3Rope
@@ -187,7 +196,8 @@ fn read_config(g &Gguf, architecture string) !Config {
 	if head_size == 0 || head_size % 2 != 0 || q_size > u64(f32_weight_byte_limit / 4) / dim
 		|| (architecture in ['llama', 'qwen2', 'lfm2', 'gpt2', 'phi3', 'bitnet'] && q_size != dim)
 		|| rope_width == 0 || rope_width > head_size || rope_width % 2 != 0
-		|| (!is_qwen35 && !is_gemma_embedding2 && rope_width != head_size)
+		|| (!is_qwen35 && !is_gemma_embedding2 && architecture !in ['chatglm', 'glm4']
+			&& rope_width != head_size)
 		|| (!is_gemma_embedding2 && g.optional[u32]('${architecture}.attention.value_length', dim / heads)! != head_size)
 		|| (!is_gemma && !is_phi3 && !is_bitnet && (rope_scaling != 'none' || rope_factor != 1 || sliding != 0))
 		|| (is_gemma && rope_scaling !in ['none', 'linear'])
@@ -251,12 +261,16 @@ fn read_config(g &Gguf, architecture string) !Config {
 		rope_base:          rope_base
 		rope_factor:        if rope_scaling == 'none' { f32(1) } else { rope_factor }
 		rope_width:         if is_gpt2 { 0 } else { int(rope_width) }
-		rope_layout:        if architecture in ['llama', 'internlm2', 'maincoder', 'xverse'] {
+		rope_layout:        if architecture in ['llama', 'arcee', 'chatglm', 'ernie4_5', 'glm4',
+			'internlm2', 'maincoder', 'smollm3', 'xverse'] {
 			.interleaved
 		} else {
 			.split_half
 		}
 		qk_norm_after_rope: architecture == 'maincoder'
+		fused_ffn:          architecture in ['chatglm', 'glm4']
+		parallel_ffn:       if architecture == 'plamo' { .attention_input } else { .none }
+		rope_skip_interval: if architecture == 'smollm3' { 4 } else { 0 }
 		bitnet:             is_bitnet
 		phi3:               is_phi3
 		phi3_rope:          if is_phi3 {
@@ -315,7 +329,7 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 	tied_gemma := architecture in ['gemma', 'gemma2']
 	is_gemma_embedding2 := c.embedding_gemma2.layer_width > 0
 	has_output := !c.bitnet && !tied_gemma && !is_gemma_embedding2 && 'output.weight' in g.tensors
-	if architecture in ['internlm2', 'qwen', 'xverse'] && !has_output {
+	if architecture in ['apertus', 'internlm2', 'plamo', 'qwen', 'xverse'] && !has_output {
 		return error('missing tensor output.weight')
 	}
 	has_output_bias := is_gpt2 && 'output.bias' in g.tensors
@@ -336,7 +350,7 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 		GemmaEmbedding2Weights{}
 	}
 	is_qwen35 := architecture == 'qwen35'
-	has_post_norm := architecture in ['gemma2', 'gemma3'] || c.bidirectional
+	has_post_norm := architecture in ['gemma2', 'gemma3', 'glm4'] || c.bidirectional
 	ffn_norm_name := if is_qwen35 || architecture == 'seed_oss' {
 		'post_attention_norm.weight'
 	} else {
@@ -344,15 +358,20 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 	}
 	has_attention_bias := architecture == 'qwen2'
 	has_qk_norm := architecture in ['qwen3', 'qwen3moe', 'qwen35', 'qwen3vl', 'lfm2', 'gemma3',
-		'maincoder'] || c.bidirectional
+		'apertus', 'maincoder'] || c.bidirectional
 	dense_attention_count := 4 + 3 * int(has_attention_bias) + 2 * int(has_qk_norm)
-	ffn_tensor_count := if c.phi3 { 2 } else { 3 + int(c.expert_count > 0) }
+	ungated_ffn := architecture in ['apertus', 'arcee']
+	ffn_tensor_count := if c.phi3 || c.fused_ffn || ungated_ffn {
+		2
+	} else {
+		3 + int(c.expert_count > 0)
+	}
 	mut expected_count := 2 + int(has_output) + 2 * int(is_gpt2) + int(has_output_bias)
 	expected_count += int(!isnil(embedding_head.first)) + int(!isnil(embedding_head.second))
 	expected_count += 3 * int(is_gemma_embedding2)
 	expected_count += int(c.phi3_rope.short_factors.len > 0) + int(c.phi3_rope.long_factors.len > 0)
 	mut rope_freq := c.rope_frequencies()
-	if architecture in ['llama', 'exaone'] && 'rope_freqs.weight' in g.tensors {
+	if architecture in ['llama', 'apertus', 'arcee', 'exaone'] && 'rope_freqs.weight' in g.tensors {
 		factors := g.vector('rope_freqs.weight', rope_freq.len)!
 		for i, factor in factors {
 			if factor <= 0 || math.is_nan(factor) || math.is_inf(factor, 0) {
@@ -361,6 +380,11 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 			rope_freq[i] /= f64(factor)
 		}
 		expected_count++
+	}
+	xielu := if architecture == 'apertus' {
+		read_xielu_layers(g, c.layers)!
+	} else {
+		[]XieluParameters{}
 	}
 	mut layers := []Layer{cap: c.layers}
 	for i in 0 .. c.layers {
@@ -383,7 +407,7 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 		expected_count += if is_gpt2 {
 			12
 		} else {
-			attention_count + 2 + ffn_tensor_count
+			attention_count + 2 + ffn_tensor_count - int(architecture == 'plamo')
 		}
 		expected_count += 2 * int(has_post_norm || c.bitnet)
 		expected_count += 4 * int(is_gemma_embedding2)
@@ -401,12 +425,26 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 			}
 			expected_count += int(biases.qkv.len > 0) + int(biases.q.len > 0) +
 				int(biases.k.len > 0) + int(biases.v.len > 0)
+			output_bias := if architecture == 'apertus' {
+				optional_vector(g, prefix + 'attn_output.bias', c.dim)!
+			} else {
+				[]f32{}
+			}
+			expected_count += int(output_bias.len > 0)
+			if architecture == 'apertus' {
+				// The pinned graph uses RMS weights and does not apply stored Q/K biases.
+				expected_count += int(optional_vector(g, prefix + 'attn_q_norm.bias',
+					c.head_size)!.len > 0)
+				expected_count += int(optional_vector(g, prefix + 'attn_k_norm.bias',
+					c.head_size)!.len > 0)
+			}
 			attention_weights = AttentionWeights{
 				...attention_weights
 				qkv_bias: biases.qkv
 				q_bias:   biases.q
 				k_bias:   biases.k
 				v_bias:   biases.v
+				o_bias:   output_bias
 			}
 		}
 		layers << Layer{
@@ -433,7 +471,11 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 			} else {
 				unsafe { nil }
 			}
-			ffn_norm:        g.vector(prefix + ffn_norm_name, c.dim)!
+			ffn_norm:        if architecture == 'plamo' {
+				[]f32{}
+			} else {
+				g.vector(prefix + ffn_norm_name, c.dim)!
+			}
 			ffn_norm_bias:   if is_gpt2 {
 				g.vector(prefix + 'ffn_norm.bias', c.dim)!
 			} else {
@@ -446,6 +488,12 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 			}
 			ffn:             if is_gpt2 {
 				load_gpt2_feed_forward(g, prefix, c)!
+			} else if ungated_ffn {
+				load_ungated_feed_forward(g, prefix, c, if xielu.len > 0 {
+					?XieluParameters(xielu[i])
+				} else {
+					none
+				})!
 			} else {
 				load_feed_forward(g, prefix, c)!
 			}
@@ -980,7 +1028,9 @@ fn (m &Model) forward_hidden(mut x []f32, position int, context int, need_output
 		} else if c.short_conv.recurrent(index) {
 			layer.short_conv.project(normed, c.short_conv.kernel, mut cache.recurrent[index], mut backend)!
 		} else {
-			layer_cosine, layer_sine := if layer.window > 0 {
+			layer_cosine, layer_sine := if !c.layer_uses_rope(index) {
+				[]f32{}, []f32{}
+			} else if layer.window > 0 {
 				local_cosine, local_sine
 			} else {
 				cosine, sine
@@ -990,7 +1040,7 @@ fn (m &Model) forward_hidden(mut x []f32, position int, context int, need_output
 			cache_offset += c.kv_size
 			value
 		}
-		layer.finish(mut x, projected, c, index, norm_options, [], mut backend)!
+		layer.finish(mut x, projected, c, index, norm_options, [], normed, mut backend)!
 		if index < c.qwen3vl.deepstack_layers && input.deepstack.len > 0 {
 			start := index * c.dim
 			float32.axpy_unitary(1.0, input.deepstack[start..start + c.dim], mut x)
@@ -1003,28 +1053,44 @@ fn (m &Model) forward_hidden(mut x []f32, position int, context int, need_output
 	return normalize(x, m.norm, m.norm_bias, c.epsilon, norm_options)
 }
 
-fn (layer &Layer) finish(mut x []f32, projected []f32, c Config, index int, norm_options RmsNormOptions, per_layer_input []f32, mut backend ProjectorHandle) ! {
+fn (c Config) layer_uses_rope(index int) bool {
+	return c.rope_skip_interval == 0 || (index + 1) % c.rope_skip_interval != 0
+}
+
+fn (layer &Layer) finish(mut x []f32, projected []f32, c Config, index int, norm_options RmsNormOptions, per_layer_input []f32, attention_input []f32, mut backend ProjectorHandle) ! {
 	attention_output := if layer.post_attn_norm.len > 0 {
 		rms_norm(projected, layer.post_attn_norm, c.epsilon, norm_options)
 	} else {
 		projected
 	}
-	float32.axpy_unitary(1.0, attention_output, mut x)
-
-	ffn_input := normalize(x, layer.ffn_norm, layer.ffn_norm_bias, c.epsilon, norm_options)
+	if c.parallel_ffn == .none {
+		float32.axpy_unitary(1.0, attention_output, mut x)
+	}
+	ffn_input := if c.parallel_ffn == .attention_input {
+		attention_input
+	} else {
+		normalize(x, layer.ffn_norm, layer.ffn_norm_bias, c.epsilon, norm_options)
+	}
 	ffn := layer.ffn
 	down := match ffn {
 		DenseFfn { ffn.project(ffn_input, mut backend)! }
 		GeluFfn { ffn.project(ffn_input, mut backend)! }
 		MoeFfn { ffn.project(ffn_input, c, mut backend)! }
 		Gemma4Moe { ffn.project(ffn_input, x, c, mut backend)! }
+		UngatedFfn { ffn.project(ffn_input, mut backend)! }
 	}
 	ffn_output := if layer.post_ffn_norm.len > 0 {
 		rms_norm(down, layer.post_ffn_norm, c.epsilon, norm_options)
 	} else {
 		down
 	}
-	float32.axpy_unitary(1.0, ffn_output, mut x)
+	if c.parallel_ffn == .none {
+		float32.axpy_unitary(1.0, ffn_output, mut x)
+	} else {
+		for i, value in attention_output {
+			x[i] += value + ffn_output[i]
+		}
+	}
 	if !isnil(layer.input_embedding.gate) {
 		layer.input_embedding.apply(mut x, per_layer_input, c.epsilon, mut backend)!
 	}

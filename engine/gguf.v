@@ -105,9 +105,15 @@ fn (mut r Reader) metadata(key string) !Metadata {
 					}
 					return tokens
 				}
-				'tokenizer.ggml.scores' {
-					if item_kind != 6 || count > tokenizer_metadata_limit {
-						return error('invalid tokenizer scores')
+				'tokenizer.ggml.scores', 'xielu.alpha_n', 'xielu.alpha_p', 'xielu.beta',
+				'xielu.eps' {
+					limit := if key == 'tokenizer.ggml.scores' {
+						tokenizer_metadata_limit
+					} else {
+						128
+					}
+					if item_kind != 6 || count > limit {
+						return error('invalid GGUF float array: ${key}')
 					}
 					mut scores := []f32{len: int(count)}
 					for i in 0 .. scores.len {

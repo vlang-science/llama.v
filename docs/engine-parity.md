@@ -22,6 +22,13 @@ frequency factors, MainCoder's query and key normalization after RoPE, and
 Seed-OSS's norm before the feed-forward network. The default V test suite
 compares token IDs, EOG IDs, greedy token selections and sampled logits.
 
+Additional replays cover Apertus xIELU, Arcee squared ReLU, ChatGLM and GLM4
+fused SwiGLU, GLM4 post-normalization, dense ERNIE 4.5, PLaMo parallel
+feed-forward, and SmolLM3 layers with and without RoPE. The published
+ERNIE 4.5 0.3B Q8_0 file matched 4 of 4 greedy selections and EOG IDs on the
+Apple M4 CPU. Its maximum sampled absolute logit error was 0.2323.
+[Pinned Apache-2.0 GGUF](https://huggingface.co/mradermacher/ERNIE-4.5-0.3B-Base-PT-GGUF/blob/8b8fddb3ea3dd83bc4c916627dd04d6bd5349815/ERNIE-4.5-0.3B-Base-PT.Q8_0.gguf) · [Reference fixture](../tests/reference/ernie4_5-0.3b.json)
+
 ```sh
 reference=.build/port-reference
 python3 tests/reference/text_models.py "$reference/upstream" "$reference/build"

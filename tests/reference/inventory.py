@@ -10,6 +10,14 @@ from generate import HERE, REFERENCE, verify_checkout
 INVENTORY = HERE.parent.parent / "docs" / "pinned-inference-inventory.md"
 UPSTREAM = f"https://github.com/ggml-org/llama.cpp/blob/{REFERENCE}"
 MODEL_EVIDENCE = {
+    "apertus": "[F32 xIELU decoder replay](../tests/reference/text-apertus.json)",
+    "arcee": "[F32 squared-ReLU decoder replay](../tests/reference/text-arcee.json)",
+    "chatglm": "[F32 fused SwiGLU decoder replay](../tests/reference/text-chatglm.json)",
+    "ernie4_5": "[F32 decoder replay](../tests/reference/text-ernie4_5.json), "
+                "[ERNIE 4.5 0.3B Base PT Q8_0](../tests/reference/ernie4_5-0.3b.json)",
+    "glm4": "[F32 fused SwiGLU and post-normalization replay](../tests/reference/text-glm4.json)",
+    "plamo": "[F32 parallel feed-forward replay](../tests/reference/text-plamo.json)",
+    "smollm3": "[F32 alternating RoPE replay](../tests/reference/text-smollm3.json)",
     "exaone": "[F32 decoder replay](../tests/reference/text-exaone.json)",
     "internlm2": "[F32 decoder replay](../tests/reference/text-internlm2.json)",
     "maincoder": "[F32 decoder replay](../tests/reference/text-maincoder.json)",

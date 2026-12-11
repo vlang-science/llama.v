@@ -11,7 +11,10 @@ import tempfile
 from generate import HERE, REFERENCE, build_probe, digest, verify_checkout
 
 
-ARCHITECTURES = ("exaone", "internlm2", "maincoder", "qwen", "seed_oss", "xverse")
+ARCHITECTURES = (
+    "apertus", "arcee", "chatglm", "ernie4_5", "exaone", "glm4", "internlm2",
+    "maincoder", "plamo", "qwen", "seed_oss", "smollm3", "xverse",
+)
 CONTEXT = 32
 PROMPT = "ab cab"
 DIM = 8
@@ -28,11 +31,13 @@ def make_model(gguf, np, architecture, path):
     writer.add_context_length(CONTEXT)
     writer.add_embedding_length(DIM)
     writer.add_feed_forward_length(HIDDEN * 2 if architecture == "qwen" else HIDDEN)
-    writer.add_block_count(LAYERS)
+    layers = 4 if architecture == "smollm3" else LAYERS
+    writer.add_block_count(layers)
     writer.add_head_count(HEADS)
     kv_heads = HEADS if architecture == "qwen" else 1
     writer.add_head_count_kv(kv_heads)
-    writer.add_rope_dimension_count(DIM // HEADS)
+    rope_width = DIM // HEADS
+    writer.add_rope_dimension_count(rope_width // 2 if architecture in ("chatglm", "glm4") else rope_width)
     writer.add_rope_freq_base(10000.0)
     writer.add_layer_norm_rms_eps(1e-5)
     writer.add_tokenizer_model("llama")
@@ -43,6 +48,13 @@ def make_model(gguf, np, architecture, path):
     writer.add_eos_token_id(2)
     writer.add_unk_token_id(0)
     writer.add_add_bos_token(True)
+    if architecture == "apertus":
+        writer.add_array("xielu.alpha_n", [0.8, 0.7])
+        writer.add_float32("xielu.alpha_p", 0.5)
+        writer.add_float32("xielu.beta", 0.5)
+        writer.add_float32("xielu.eps", -1e-6)
+    if architecture == "smollm3":
+        writer.add_float32("smollm3.attention.scale", 0.4)
 
     def tensor(name, *shape, bias=0.0):
         values = [bias + rng.randrange(-64, 65) / 256 for _ in range(int(np.prod(shape)))]
@@ -54,7 +66,7 @@ def make_model(gguf, np, architecture, path):
         tensor("output.weight", len(TOKENS), DIM)
     if architecture == "exaone":
         writer.add_tensor("rope_freqs.weight", np.asarray([1.0, 1.5], dtype=np.float32))
-    for layer in range(LAYERS):
+    for layer in range(layers):
         prefix = f"blk.{layer}."
         tensor(prefix + "attn_norm.weight", DIM, bias=1.0)
         kv_dim = kv_heads * DIM // HEADS
@@ -69,13 +81,22 @@ def make_model(gguf, np, architecture, path):
             if architecture == "xverse":
                 tensor(prefix + "attn_k.bias", kv_dim)
         tensor(prefix + "attn_output.weight", DIM, DIM)
-        if architecture == "maincoder":
+        if architecture == "apertus":
+            tensor(prefix + "attn_output.bias", DIM)
+            tensor(prefix + "attn_q_norm.bias", DIM // HEADS)
+        if architecture in ("apertus", "maincoder"):
             tensor(prefix + "attn_q_norm.weight", DIM // HEADS, bias=1.0)
             tensor(prefix + "attn_k_norm.weight", DIM // HEADS, bias=1.0)
         norm = "post_attention_norm" if architecture == "seed_oss" else "ffn_norm"
-        tensor(prefix + norm + ".weight", DIM, bias=1.0)
-        tensor(prefix + "ffn_gate.weight", HIDDEN, DIM)
-        tensor(prefix + "ffn_up.weight", HIDDEN, DIM)
+        if architecture != "plamo":
+            tensor(prefix + norm + ".weight", DIM, bias=1.0)
+        if architecture == "glm4":
+            tensor(prefix + "post_attention_norm.weight", DIM, bias=1.0)
+            tensor(prefix + "post_ffw_norm.weight", DIM, bias=1.0)
+        fused_ffn = architecture in ("chatglm", "glm4")
+        if not fused_ffn and architecture not in ("apertus", "arcee"):
+            tensor(prefix + "ffn_gate.weight", HIDDEN, DIM)
+        tensor(prefix + "ffn_up.weight", HIDDEN * (2 if fused_ffn else 1), DIM)
         tensor(prefix + "ffn_down.weight", DIM, HIDDEN)
 
     writer.write_header_to_file()

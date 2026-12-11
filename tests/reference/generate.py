@@ -107,6 +107,9 @@ MPEG_AUDIO_FILES = {
     "jfk-48k.mp2": "712429242cd1e9f37f385360f9a843b23aee41175285185a2ff380c628900233",
 }
 CASES = [
+    ("ernie4_5-0.3b", "ERNIE-4.5-0.3B-Base-PT.Q8_0.gguf",
+     "137fed74116b1770ba70e7204a445d6dbf1ab75f7792d0fe56a142ef2f7b47e8",
+     "The capital of France is", 64),
     ("stories", "stories260K.gguf", "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d",
      "Once upon a time", 32),
     ("stories-q4-1", "stories260K-Q4_1.gguf", "e8e90a16935a7d056dcd8ff26696566d1a5d2ed9f6b37ae899d8e9a0e7c9ac69",

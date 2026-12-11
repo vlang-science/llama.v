@@ -129,7 +129,7 @@ fn (mut model Model) embed_bidirectional(tokens []int, media_rows [][]f32, pooli
 			} else {
 				[]f32{}
 			}
-			layer.finish(mut row, projected, c, index, norm_options, input, mut backend)!
+			layer.finish(mut row, projected, c, index, norm_options, input, [], mut backend)!
 		}
 	}
 	return model.pool_bidirectional(hidden, pooling, options.normalization, selections, mut backend)

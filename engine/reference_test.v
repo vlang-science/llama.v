@@ -380,7 +380,7 @@ fn compare_reference_with_greedy_budget(name string, models string, logit_budget
 			delta := f32(math.abs(logits[score.id] - score.logit))
 			max_error = math.max(max_error, delta)
 			if logit_budget == none {
-				assert delta <= 0.001 + 0.001 * math.abs(score.logit)
+				assert delta <= 0.001 + 0.001 * math.abs(score.logit), '${name} frame ${i} token ${score.id}'
 			}
 		}
 		if i + 1 < spec.frames.len {
@@ -403,6 +403,13 @@ fn test_text_decoder_layouts_match_pinned_llama_cpp() ! {
 	models := os.join_path(@VMODROOT, 'tests', 'reference', 'text-models')
 	for architecture in grouped_attention_architectures {
 		compare_reference('text-' + architecture, models, none)!
+	}
+}
+
+fn test_ernie45_published_model_matches_pinned_llama_cpp() ! {
+	models := os.getenv('LLAMA_V_ERNIE45_MODELS')
+	if models != '' {
+		compare_reference('ernie4_5-0.3b', models, f32(0.75))!
 	}
 }
 
