@@ -11,6 +11,10 @@ struct GeluFfn {
 }
 
 fn load_gpt2_feed_forward(g &Gguf, prefix string, c Config) !FeedForward {
+	return load_gelu_feed_forward(g, prefix, c)!
+}
+
+fn load_gelu_feed_forward(g &Gguf, prefix string, c Config) !GeluFfn {
 	return GeluFfn{
 		up:        g.matrix(prefix + 'ffn_up.weight', c.hidden, c.dim)!
 		up_bias:   g.vector(prefix + 'ffn_up.bias', c.hidden)!
@@ -21,8 +25,8 @@ fn load_gpt2_feed_forward(g &Gguf, prefix string, c Config) !FeedForward {
 
 fn (ffn &GeluFfn) project(input []f32, mut backend Projector) ![]f32 {
 	mut hidden := backend.project(ffn.up, input)!
-	for i, bias in ffn.up_bias {
-		value := hidden[i] + bias
+	add_bias(mut hidden, ffn.up_bias)
+	for i, value in hidden {
 		hidden[i] = if ffn.erf_gelu { gelu_erf(value) } else { gelu_with_half_rounding(value) }
 	}
 	mut output := backend.project(ffn.down, hidden)!
@@ -99,7 +103,7 @@ fn add_bias(mut values []f32, bias []f32) {
 
 @[direct_array_access]
 fn normalize(x []f32, weight []f32, bias []f32, epsilon f32, options RmsNormOptions) []f32 {
-	if bias.len == 0 {
+	if weight.len > 0 && bias.len == 0 {
 		return rms_norm(x, weight, epsilon, options)
 	}
 	mut sum := f64(0)
@@ -115,9 +119,12 @@ fn normalize(x []f32, weight []f32, bias []f32, epsilon f32, options RmsNormOpti
 		variance += f64(delta * delta)
 	}
 	scale := f32(1) / f32(math.sqrt(f32(variance / x.len) + epsilon))
-	for i, value in weight {
-		out[i] = out[i] * scale * value
-		out[i] += bias[i]
+	for i in 0 .. out.len {
+		out[i] *= scale
 	}
+	for i, value in weight {
+		out[i] *= value
+	}
+	add_bias(mut out, bias)
 	return out
 }

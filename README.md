@@ -258,6 +258,7 @@ For Qwen3.5 and LFM2, set `recurrent_rollback_slots` when creating a context to 
 - Gemma 3 270M Instruct Q8_0 uses local and global attention with separate RoPE settings. CPU, Vulkan, and Metal passed the token comparisons on Apple M4. Pass the Gemma turn markers in the prompt. [Model download and example](models/README.md#download-and-run)
 - Gemma 4 E2B Instruct Q4_0 generates text from text, images, audio, and sampled video. Add `--mmproj` and supply the media with `--image`, `--audio`, or `--video`. [Model downloads and examples](models/README.md#download-and-run)
 - Gemma 4 26B-A4B Instruct IQ1_S supports text generation. Each routed layer runs a shared feed-forward network and selects 8 of 128 experts per token. [Download and run](models/README.md#gemma-4-26b-a4b-instruct-moe)
+- Additional text decoders include GPT-NeoX, OLMo, SmolLM3, GLM4, ERNIE 4.5, BLOOM and StarCoder. The coverage table links to the tested GGUF layouts. [Architecture coverage](docs/pinned-inference-inventory.md#gguf-model-architectures)
 - The official `Qwen2.5-0.5B-Instruct` Q4_0 and the `Tiny-Moe` Q8_0 conversion were tested on CPU and on Apple M4 with Vulkan. [Model downloads and examples](models/README.md)
 - `Loggenix MoE 0.12B-A0.08B` v2 Q8_0 was tested on CPU and on Apple M4 with Vulkan. The published model routes each token to two of its eight experts. [Loggenix download and example](models/README.md#download-and-run)
 

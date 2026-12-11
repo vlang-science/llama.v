@@ -402,14 +402,24 @@ fn test_stories_matches_pinned_llama_cpp() ! {
 fn test_text_decoder_layouts_match_pinned_llama_cpp() ! {
 	models := os.join_path(@VMODROOT, 'tests', 'reference', 'text-models')
 	for architecture in grouped_attention_architectures {
-		compare_reference('text-' + architecture, models, none)!
+		compare_reference(os.join_path('text-models', architecture), models, none)!
+	}
+	for architecture in classic_decoder_architectures {
+		compare_reference(os.join_path('text-models', architecture), models, none)!
 	}
 }
 
 fn test_ernie45_published_model_matches_pinned_llama_cpp() ! {
 	models := os.getenv('LLAMA_V_ERNIE45_MODELS')
 	if models != '' {
-		compare_reference('ernie4_5-0.3b', models, f32(0.75))!
+		compare_reference('ernie4_5-0.3b', models, f32(0.45))!
+	}
+}
+
+fn test_pythia14m_published_model_matches_pinned_llama_cpp() ! {
+	models := os.getenv('LLAMA_V_PYTHIA_MODELS')
+	if models != '' {
+		compare_reference('pythia-14m', models, f32(1.5))!
 	}
 }
 

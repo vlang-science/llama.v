@@ -633,6 +633,11 @@ fn project_with_q8_0_range(weight &WeightMatrix, input Q8Activations, out_ptr &f
 					dot += (int(packed & 15) - 8) * int(input.quants[first + lane])
 					dot += (int(packed >> 4) - 8) * int(input.quants[first + quant_block_size / 2 + lane])
 				}
+			} else if weight.kind == .q5_0 {
+				block := linear_quant_block(data, offset, weight.kind)
+				for lane in 0 .. quant_block_size {
+					dot += (block.quant(data, lane) - 16) * int(input.quants[first + lane])
+				}
 			} else {
 				for lane in 0 .. quant_block_size {
 					dot += int(i8(data[offset + 2 + lane])) * int(input.quants[first + lane])

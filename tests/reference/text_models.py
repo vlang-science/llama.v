@@ -12,9 +12,17 @@ from generate import HERE, REFERENCE, build_probe, digest, verify_checkout
 
 
 ARCHITECTURES = (
-    "apertus", "arcee", "chatglm", "ernie4_5", "exaone", "glm4", "internlm2",
-    "maincoder", "plamo", "qwen", "seed_oss", "smollm3", "xverse",
+    "apertus", "arcee", "baichuan", "bloom", "chatglm", "codeshell", "ernie4_5",
+    "exaone", "glm4", "gptneox", "internlm2", "maincoder", "olmo", "orion",
+    "phi2", "plamo", "qwen", "seed_oss", "smollm3", "starcoder", "starcoder2", "xverse",
 )
+AFFINE_NORM = {"bloom", "codeshell", "gptneox", "orion", "phi2", "starcoder", "starcoder2"}
+GELU = AFFINE_NORM - {"orion"}
+FUSED_QKV = {"bloom", "gptneox", "internlm2", "qwen", "starcoder"}
+BPE = {
+    "bloom": "bloom", "codeshell": "codeshell", "gptneox": "olmo", "olmo": "olmo",
+    "phi2": "phi-2", "starcoder": "starcoder", "starcoder2": "starcoder",
+}
 CONTEXT = 32
 PROMPT = "ab cab"
 DIM = 8
@@ -24,6 +32,30 @@ LAYERS = 2
 TOKENS = ["<unk>", "<s>", "</s>", "▁", *"abcdefghijklmnopqrstuvwxyz"]
 
 
+def write_tokenizer(writer, architecture):
+    pre = BPE.get(architecture)
+    if pre:
+        kept = set(range(33, 127)) | set(range(161, 173)) | set(range(174, 256))
+        extra = iter(range(256, 512))
+        alphabet = [chr(byte if byte in kept else next(extra)) for byte in range(256)]
+        merges = ["a b", "c a", "ca b", "1 2"]
+        tokens = TOKENS[:3] + alphabet + [merge.replace(" ", "") for merge in merges]
+        writer.add_tokenizer_model("gpt2")
+        writer.add_tokenizer_pre(pre)
+        writer.add_token_merges(merges)
+    else:
+        tokens = TOKENS
+        writer.add_tokenizer_model("llama")
+        writer.add_token_scores([0.0] * len(tokens))
+    writer.add_token_list(tokens)
+    writer.add_token_types([2, 3, 3] + [1] * (len(tokens) - 3))
+    writer.add_bos_token_id(1)
+    writer.add_eos_token_id(2)
+    writer.add_unk_token_id(0)
+    writer.add_add_bos_token(True)
+    return len(tokens)
+
+
 def make_model(gguf, np, architecture, path):
     rng = random.Random(2026)
     writer = gguf.GGUFWriter(path, architecture)
@@ -31,23 +63,20 @@ def make_model(gguf, np, architecture, path):
     writer.add_context_length(CONTEXT)
     writer.add_embedding_length(DIM)
     writer.add_feed_forward_length(HIDDEN * 2 if architecture == "qwen" else HIDDEN)
-    layers = 4 if architecture == "smollm3" else LAYERS
+    layers = {"baichuan": 40, "smollm3": 4}.get(architecture, LAYERS)
     writer.add_block_count(layers)
     writer.add_head_count(HEADS)
-    kv_heads = HEADS if architecture == "qwen" else 1
+    kv_heads = HEADS if architecture in ("bloom", "gptneox", "qwen", "phi2") else 1
     writer.add_head_count_kv(kv_heads)
     rope_width = DIM // HEADS
-    writer.add_rope_dimension_count(rope_width // 2 if architecture in ("chatglm", "glm4") else rope_width)
+    partial_rope = architecture in ("chatglm", "glm4", "gptneox", "phi2")
+    writer.add_rope_dimension_count(rope_width // 2 if partial_rope else rope_width)
     writer.add_rope_freq_base(10000.0)
-    writer.add_layer_norm_rms_eps(1e-5)
-    writer.add_tokenizer_model("llama")
-    writer.add_token_list(TOKENS)
-    writer.add_token_types([2, 3, 3] + [1] * (len(TOKENS) - 3))
-    writer.add_token_scores([0.0] * len(TOKENS))
-    writer.add_bos_token_id(1)
-    writer.add_eos_token_id(2)
-    writer.add_unk_token_id(0)
-    writer.add_add_bos_token(True)
+    if architecture in AFFINE_NORM or architecture == "olmo":
+        writer.add_layer_norm_eps(1e-5)
+    else:
+        writer.add_layer_norm_rms_eps(1e-5)
+    vocab = write_tokenizer(writer, architecture)
     if architecture == "apertus":
         writer.add_array("xielu.alpha_n", [0.8, 0.7])
         writer.add_float32("xielu.alpha_p", 0.5)
@@ -55,24 +84,42 @@ def make_model(gguf, np, architecture, path):
         writer.add_float32("xielu.eps", -1e-6)
     if architecture == "smollm3":
         writer.add_float32("smollm3.attention.scale", 0.4)
+    if architecture == "gptneox":
+        writer.add_bool("gptneox.use_parallel_residual", True)
+    if architecture == "olmo":
+        writer.add_float32("olmo.attention.clamp_kqv", 0.35)
 
     def tensor(name, *shape, bias=0.0):
         values = [bias + rng.randrange(-64, 65) / 256 for _ in range(int(np.prod(shape)))]
         writer.add_tensor(name, np.asarray(values, dtype=np.float32).reshape(shape))
 
-    tensor("token_embd.weight", len(TOKENS), DIM)
-    tensor("output_norm.weight", DIM, bias=1.0)
+    if architecture != "codeshell":
+        tensor("token_embd.weight", vocab, DIM)
+    if architecture == "bloom":
+        tensor("token_embd_norm.weight", DIM, bias=1.0)
+        tensor("token_embd_norm.bias", DIM)
+    if architecture == "starcoder":
+        tensor("position_embd.weight", CONTEXT, DIM)
+    if architecture != "olmo":
+        tensor("output_norm.weight", DIM, bias=1.0)
+    if architecture in AFFINE_NORM:
+        tensor("output_norm.bias", DIM)
     if architecture not in ("exaone", "seed_oss"):
-        tensor("output.weight", len(TOKENS), DIM)
+        tensor("output.weight", vocab, DIM)
+    if architecture == "phi2":
+        tensor("output.bias", vocab)
     if architecture == "exaone":
         writer.add_tensor("rope_freqs.weight", np.asarray([1.0, 1.5], dtype=np.float32))
     for layer in range(layers):
         prefix = f"blk.{layer}."
-        tensor(prefix + "attn_norm.weight", DIM, bias=1.0)
+        if architecture != "olmo":
+            tensor(prefix + "attn_norm.weight", DIM, bias=1.0)
+        if architecture in AFFINE_NORM:
+            tensor(prefix + "attn_norm.bias", DIM)
         kv_dim = kv_heads * DIM // HEADS
-        if architecture in ("internlm2", "qwen"):
+        if architecture in FUSED_QKV:
             tensor(prefix + "attn_qkv.weight", DIM + 2 * kv_dim, DIM)
-            if architecture == "qwen":
+            if architecture != "internlm2":
                 tensor(prefix + "attn_qkv.bias", DIM + 2 * kv_dim)
         else:
             tensor(prefix + "attn_q.weight", DIM, DIM)
@@ -81,23 +128,29 @@ def make_model(gguf, np, architecture, path):
             if architecture == "xverse":
                 tensor(prefix + "attn_k.bias", kv_dim)
         tensor(prefix + "attn_output.weight", DIM, DIM)
-        if architecture == "apertus":
+        if architecture == "apertus" or architecture in GELU:
             tensor(prefix + "attn_output.bias", DIM)
+        if architecture == "apertus":
             tensor(prefix + "attn_q_norm.bias", DIM // HEADS)
         if architecture in ("apertus", "maincoder"):
             tensor(prefix + "attn_q_norm.weight", DIM // HEADS, bias=1.0)
             tensor(prefix + "attn_k_norm.weight", DIM // HEADS, bias=1.0)
         norm = "post_attention_norm" if architecture == "seed_oss" else "ffn_norm"
-        if architecture != "plamo":
+        if architecture not in ("olmo", "phi2", "plamo"):
             tensor(prefix + norm + ".weight", DIM, bias=1.0)
+            if architecture in AFFINE_NORM:
+                tensor(prefix + norm + ".bias", DIM)
         if architecture == "glm4":
             tensor(prefix + "post_attention_norm.weight", DIM, bias=1.0)
             tensor(prefix + "post_ffw_norm.weight", DIM, bias=1.0)
         fused_ffn = architecture in ("chatglm", "glm4")
-        if not fused_ffn and architecture not in ("apertus", "arcee"):
+        if not fused_ffn and architecture not in GELU and architecture not in ("apertus", "arcee"):
             tensor(prefix + "ffn_gate.weight", HIDDEN, DIM)
         tensor(prefix + "ffn_up.weight", HIDDEN * (2 if fused_ffn else 1), DIM)
         tensor(prefix + "ffn_down.weight", DIM, HIDDEN)
+        if architecture in GELU:
+            tensor(prefix + "ffn_up.bias", HIDDEN)
+            tensor(prefix + "ffn_down.bias", DIM)
 
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
@@ -124,12 +177,13 @@ def main():
         for architecture in args.architecture or ARCHITECTURES:
             model = models / f"{architecture}.gguf"
             make_model(gguf, np, architecture, model)
+            prompt = PROMPT + ", 12! 日本語。" if architecture in BPE else PROMPT
             result = json.loads(subprocess.check_output(
-                [probe, model, PROMPT, str(CONTEXT), "5", "portable"]
+                [probe, model, prompt, str(CONTEXT), "5", "portable"]
             ))
             payload = dict(reference=REFERENCE, file=model.name, sha256=digest(model),
-                           prompt=PROMPT, context=CONTEXT, **result)
-            (HERE / f"text-{architecture}.json").write_text(
+                           prompt=prompt, context=CONTEXT, **result)
+            (models / f"{architecture}.json").write_text(
                 json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
             )
 

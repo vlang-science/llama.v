@@ -23,6 +23,7 @@ enum Q8ActivationMode {
 @[heap]
 struct ProjectorHandle {
 	round_q4_0 bool
+	round_q5_0 bool
 mut:
 	q8_activation_mode Q8ActivationMode
 	loras              []LoraSelection
@@ -39,11 +40,14 @@ fn (model &Model) new_projector_handle(options ContextOptions) !&ProjectorHandle
 		} else if model.arch == 'qwen3vl' {
 			// Keep reconstructed GPU activations for the pinned Qwen3-VL image replay.
 			.rounded
+		} else if model.arch in ['ernie4_5', 'gptneox'] {
+			.rounded
 		} else {
 			.unrounded
 		}
-		round_q4_0:         model.arch in ['gemma', 'gemma2']
+		round_q4_0:         model.arch in ['gemma', 'gemma2', 'gptneox']
 			|| (model.arch == 'gemma4' && model.config.expert_count > 0)
+		round_q5_0:         model.arch == 'gptneox'
 		projector:          new_projector(model.options.backend)!
 		loras:              loras
 		control_vector:     options.control_vector
@@ -83,7 +87,8 @@ fn (mut handle ProjectorHandle) project_unscaled(weight &WeightMatrix, input []f
 		}
 	}
 	if (weight.kind == .q8_0 && handle.q8_activation_mode != .unrounded)
-		|| (weight.kind == .q4_0 && handle.round_q4_0) {
+		|| (weight.kind == .q4_0 && handle.round_q4_0)
+		|| (weight.kind == .q5_0 && handle.round_q5_0) {
 		weight.check_input(input)!
 		if quantized := quantize_q8_0_activations(input) {
 			if handle.projector is CpuProjector {

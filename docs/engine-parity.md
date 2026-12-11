@@ -8,12 +8,12 @@ while the shipped engine uses V, VTL/VSL and the platform GPU drivers.
 | Area | Current coverage |
 | --- | --- |
 | Model loading | Little-endian GGUF v2/v3 with 64-bit tensor offsets, sharded files, and storage layouts for all 36 pinned GGML tensor types. Tests check missing shards, metadata mismatches, duplicate names, range errors and offsets above 4 GiB. Mapped files, decoded weights, GPU weights and caches have configurable byte budgets. |
-| Model architectures | Llama, Qwen2, Qwen3, Qwen3 MoE, Qwen3.5 text, Qwen3-VL with DeepStack, Qwen3-ASR, Gemma, Gemma 2 and Gemma 3 text, dense Gemma 4 text with E2B image, audio and video input, Gemma 4 26B-A4B MoE text, EmbeddingGemma 300M text, EmbeddingGemma 2 text, images, audio clips and video, TinyGemma3 vision, GPT-2, Phi-3 Mini 4K and 128K, BitNet, and dense causal LFM2. |
+| Model architectures | Llama, Qwen2, Qwen3, Qwen3 MoE, Qwen3.5 text, Qwen3-VL with DeepStack, Qwen3-ASR, Gemma, Gemma 2 and Gemma 3 text, dense Gemma 4 text with E2B image, audio and video input, Gemma 4 26B-A4B MoE text, EmbeddingGemma 300M text, EmbeddingGemma 2 text, images, audio clips and video, TinyGemma3 vision, GPT-2, Phi-3 Mini 4K and 128K, BitNet, dense causal LFM2, and the [22 additional text decoder layouts](#text-decoder-comparisons). |
 | Weights | F32, F16, BF16, F8_E4M3, Q1_0, Q2_0, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, TQ1_0, TQ2_0, MXFP4, and NVFP4. F16, BF16, and F8_E4M3 use F32 projection storage. Q4_1 and Q5_1 round activations to Q8_1. K-quant, IQ1, IQ2, IQ3, IQ4_XS, TQ1_0, and TQ2_0 projections round activations to Q8_K. IQ4_NL, Q1_0, Q2_0, MXFP4, and NVFP4 use Q8_0 rounding. The CPU uses integer inner products for Q4_1, Q5_1, Q2_K, Q3_K, IQ1, IQ2, IQ3, both IQ4 formats, Q1_0, Q2_0, TQ1_0, TQ2_0, MXFP4, and NVFP4. |
 | Tokenization | SentencePiece-style Llama and byte-level BPE, including Llama 3, Gemma 4 and GPT-2. End-of-generation IDs match the recorded model fixtures. |
 | Inference state | V contexts keep an F32 KV cache and recurrent state for Qwen3.5 and LFM2. Gemma 2, Gemma 3 and Gemma 4 local layers mask cached tokens outside the sliding window. Gemma 4 layers can share KV storage and use different row widths. Batch contexts track cache rows and positions per sequence. |
 
-## Completion checks
+## Text decoder comparisons
 
 The text decoder replays cover EXAONE, InternLM2, MainCoder, Qwen, Seed-OSS
 and XVERSE. The compact F32 GGUFs use deterministic synthetic weights.
@@ -26,14 +26,29 @@ Additional replays cover Apertus xIELU, Arcee squared ReLU, ChatGLM and GLM4
 fused SwiGLU, GLM4 post-normalization, dense ERNIE 4.5, PLaMo parallel
 feed-forward, and SmolLM3 layers with and without RoPE. The published
 ERNIE 4.5 0.3B Q8_0 file matched 4 of 4 greedy selections and EOG IDs on the
-Apple M4 CPU. Its maximum sampled absolute logit error was 0.2323.
+Apple M4 CPU. Its maximum sampled absolute logit error was 0.3317.
 [Pinned Apache-2.0 GGUF](https://huggingface.co/mradermacher/ERNIE-4.5-0.3B-Base-PT-GGUF/blob/8b8fddb3ea3dd83bc4c916627dd04d6bd5349815/ERNIE-4.5-0.3B-Base-PT.Q8_0.gguf) · [Reference fixture](../tests/reference/ernie4_5-0.3b.json)
+
+The remaining replays cover Baichuan, BLOOM, CodeShell, GPT-NeoX, OLMo,
+Orion, Phi-2, StarCoder and StarCoder2. They include ALiBi, affine and
+non-affine LayerNorm, partial RoPE, parallel residuals, learned position
+embeddings and byte-level BPE. The published Pythia 14M file with mixed
+quantization matched 4 of 4 greedy selections and EOG IDs on the Apple M4
+CPU. Its maximum sampled absolute logit error was 1.2533.
+[Original Apache-2.0 model](https://huggingface.co/EleutherAI/pythia-14m) · [Pinned GGUF](https://huggingface.co/tensorblock/pythia-14m-GGUF/blob/af376adc5b0aa6e6eb42fe47ef1395dc7f8da2e3/pythia-14m-Q3_K_M.gguf) · [Reference fixture](../tests/reference/pythia-14m.json)
+
+All 22 F32 replays matched the prompt and EOG IDs and all 110 greedy
+selections within the logit tolerance on Apple M4 CPU, VTL Vulkan, Metal,
+and OpenCL. The fixture models and observations are under
+`tests/reference/text-models`.
 
 ```sh
 reference=.build/port-reference
 python3 tests/reference/text_models.py "$reference/upstream" "$reference/build"
 v -prod test engine/reference_test.v
 ```
+
+## Completion checks
 
 The port reaches parity when the features, input formats and backends in the
 pinned inference engine have matching reference tests. Record the model SHA-256,
