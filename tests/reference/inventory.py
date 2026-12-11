@@ -10,6 +10,12 @@ from generate import HERE, REFERENCE, verify_checkout
 INVENTORY = HERE.parent.parent / "docs" / "pinned-inference-inventory.md"
 UPSTREAM = f"https://github.com/ggml-org/llama.cpp/blob/{REFERENCE}"
 MODEL_EVIDENCE = {
+    "exaone": "[F32 decoder replay](../tests/reference/text-exaone.json)",
+    "internlm2": "[F32 decoder replay](../tests/reference/text-internlm2.json)",
+    "maincoder": "[F32 decoder replay](../tests/reference/text-maincoder.json)",
+    "qwen": "[F32 decoder replay](../tests/reference/text-qwen.json)",
+    "seed_oss": "[F32 decoder replay](../tests/reference/text-seed_oss.json)",
+    "xverse": "[F32 decoder replay](../tests/reference/text-xverse.json)",
     "bitnet": "[BitNet b1.58-large Q2_K](../tests/reference/bitnet-large-q2-k.json), "
               "[TQ2_0 layers](../tests/reference/bitnet-large-tq2-0.json)",
     "gemma": "[Gemma 2B Instruct Q4_0](../tests/reference/gemma-2b-it.json)",

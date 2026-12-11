@@ -15,6 +15,19 @@ while the shipped engine uses V, VTL/VSL and the platform GPU drivers.
 
 ## Completion checks
 
+The text decoder replays cover EXAONE, InternLM2, MainCoder, Qwen, Seed-OSS
+and XVERSE. The compact F32 GGUFs use deterministic synthetic weights.
+They exercise separated and fused QKV, Qwen's fused bias, EXAONE's RoPE
+frequency factors, MainCoder's query and key normalization after RoPE, and
+Seed-OSS's norm before the feed-forward network. The default V test suite
+compares token IDs, EOG IDs, greedy token selections and sampled logits.
+
+```sh
+reference=.build/port-reference
+python3 tests/reference/text_models.py "$reference/upstream" "$reference/build"
+v -prod test engine/reference_test.v
+```
+
 The port reaches parity when the features, input formats and backends in the
 pinned inference engine have matching reference tests. Record the model SHA-256,
 backend, inputs and numerical tolerance for each check. [Inference API](https://github.com/ggml-org/llama.cpp/blob/v1.1.1/include/llama.h)

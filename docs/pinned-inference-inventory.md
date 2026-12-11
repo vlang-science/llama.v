@@ -4,11 +4,12 @@ Source revision `1579b02545274244eb159d204218d8dfab37baf0` (llama.cpp v1.1.1). C
 
 ## GGUF model architectures
 
-V has inference layouts for 16 of 183 model architectures. Multimodal projector types are listed separately. [Architecture names](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/src/llama-arch.cpp) · [Model dispatcher](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/src/llama-model.cpp)
+V has inference layouts for 22 of 183 model architectures. Multimodal projector types are listed separately. [Architecture names](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/src/llama-arch.cpp) · [Model dispatcher](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/src/llama-model.cpp)
 
 | Architecture | Evidence |
 | --- | --- |
 | `bitnet` | [BitNet b1.58-large Q2_K](../tests/reference/bitnet-large-q2-k.json), [TQ2_0 layers](../tests/reference/bitnet-large-tq2-0.json) |
+| `exaone` | [F32 decoder replay](../tests/reference/text-exaone.json) |
 | `gemma` | [Gemma 2B Instruct Q4_0](../tests/reference/gemma-2b-it.json) |
 | `gemma-embedding` | [EmbeddingGemma 300M Q8_0](../tests/reference/embeddinggemma.json), [Symmetric local attention replay](../tests/reference/embeddinggemma-swa4.json), [605-token Apple CPU replay](../tests/reference/embeddinggemma-long.json) |
 | `gemma-embedding2` | [EmbeddingGemma 2 Q8_0 text](../tests/reference/embeddinggemma2.json), [Symmetric local attention replay](../tests/reference/embeddinggemma2-swa4.json), [605-token Apple CPU](../tests/reference/embeddinggemma2-long.json), [605-token Apple CPU with shortened window](../tests/reference/embeddinggemma2-swa4-long.json), [Image embeddings](../tests/reference/embeddinggemma2-vision.json), [Audio embeddings](../tests/reference/embeddinggemma2-audio.json), [Mixed image, audio and text](../tests/reference/embeddinggemma2-mixed.json), [Video embeddings](../tests/reference/embeddinggemma2-video.json), [Gemma 4 audio streaming](../tests/reference/embeddinggemma2-audio-stream.json) |
@@ -16,17 +17,22 @@ V has inference layouts for 16 of 183 model architectures. Multimodal projector 
 | `gemma3` | [Gemma 3 270M Q8_0](../tests/reference/gemma3-270m.json), [TinyGemma3 vision](../tests/reference/vision.json) |
 | `gemma4` | [Gemma 4 E2B Instruct Q4_0 text](../tests/reference/gemma4-e2b.json), [541-token sliding-window replay](../tests/reference/gemma4-e2b-swa.json), [KV position edits](../tests/reference/cache-gemma4.json), [Image, audio and video](../tests/reference/gemma4-e2b-media.json), [Audio streaming](../tests/reference/gemma4-e2b-audio-stream.json), [26B-A4B Instruct IQ1_S text](../tests/reference/gemma4-moe-26b.json), [128-expert BF16 replay](../tests/reference/gemma4-moe-tiny.json). Unified projectors pending. |
 | `gpt2` | [DistilGPT2 Q4_K_S](../tests/reference/gpt2.json), [DistilGPT2 mixed quantization](../tests/reference/compact-model.json), [Mixed IQ1 layers](../tests/reference/iq1-model.json), [Mixed IQ2 layers](../tests/reference/iq2-model.json), [Mixed IQ3 layers](../tests/reference/iq3-model.json), [TQ1_0](../tests/reference/gpt2-tq1-0.json), [TQ2_0](../tests/reference/gpt2-tq2-0.json) |
+| `internlm2` | [F32 decoder replay](../tests/reference/text-internlm2.json) |
 | `lfm2` | [LFM2-350M Q4_0](../tests/reference/lfm2.json) |
 | `llama` | [stories260K F32](../tests/reference/stories.json), [stories260K Q4_1](../tests/reference/stories-q4-1.json), [stories260K Q5_1](../tests/reference/stories-q5-1.json), [Llama 3.2 1B Q4_0](../tests/reference/llama32.json), [SmolLM2 IQ1_S](../tests/reference/smollm-iq1-s.json), [SmolLM2 IQ1_M](../tests/reference/smollm-iq1-m.json), [SmolLM2 IQ2_XXS](../tests/reference/smollm-iq2-xxs.json), [SmolLM2 IQ2_XS](../tests/reference/smollm-iq2-xs.json), [SmolLM2 IQ2_S release](../tests/reference/smollm-iq2-s.json), [SmolLM2 IQ3_XXS](../tests/reference/smollm-iq3-xxs.json), [SmolLM2 IQ3_S](../tests/reference/smollm-iq3-s.json) |
+| `maincoder` | [F32 decoder replay](../tests/reference/text-maincoder.json) |
 | `phi3` | [Phi-3 Mini 4K Instruct Q4_K_M](../tests/reference/phi3-mini.json), [128K short factors](../tests/reference/phi3-mini-128k-short.json), [128K long factors](../tests/reference/phi3-mini-128k-long.json) |
+| `qwen` | [F32 decoder replay](../tests/reference/text-qwen.json) |
 | `qwen2` | [Qwen2.5-Coder Q4_0 completion](../tests/reference/infill-coder.json) |
 | `qwen3` | [Qwen3-0.6B and DeepSeek distill smoke tests](engine-parity.md) |
 | `qwen35` | [Qwen3.5-0.8B Q4_0](../tests/reference/qwen35.json) |
 | `qwen3moe` | [Loggenix MoE Q8_0](../tests/reference/moe.json), [TQ1_0](../tests/reference/moe-tq1-0.json), [TQ2_0](../tests/reference/moe-tq2-0.json) |
 | `qwen3vl` | [Qwen3-VL-2B images](../tests/reference/qwen3vl-vision.json), [Qwen3-ASR-0.6B WAV transcription](../tests/reference/audio.json), [48 kHz WAV transcription](../tests/reference/audio-resampled.json), [FLAC decoding and transcription](engine-parity.md#native-flac), [WAV ADPCM transcription](../tests/reference/audio-adpcm.json), [MP3 transcription](../tests/reference/audio-mp3.json), [MPEG Audio Layer I and II transcription](../tests/reference/audio-mpeg.json) |
+| `seed_oss` | [F32 decoder replay](../tests/reference/text-seed_oss.json) |
+| `xverse` | [F32 decoder replay](../tests/reference/text-xverse.json) |
 
 <details>
-<summary>Remaining architectures (167)</summary>
+<summary>Remaining architectures (161)</summary>
 
 `afmoe`, `apertus`, `arcee`, `arctic`, `arwkv7`, `baichuan`, `bailingmoe`, `bailingmoe2`
 
@@ -38,37 +44,37 @@ V has inference layouts for 16 of 183 model architectures. Multimodal projector 
 
 `dots1`, `dots3note`, `dream`, `eagle3`, `ergo`, `ernie4_5`, `ernie4_5-moe`, `eurobert`
 
-`exaone`, `exaone-moe`, `exaone4`, `falcon`, `falcon-h1`, `flint`, `gemma3n`, `gemma4-assistant`
+`exaone-moe`, `exaone4`, `falcon`, `falcon-h1`, `flint`, `gemma3n`, `gemma4-assistant`, `glm-dsa`
 
-`glm-dsa`, `glm4`, `glm4moe`, `glm5-next`, `gpt-oss`, `gptneox`, `granite`, `granite_swa`
+`glm4`, `glm4moe`, `glm5-next`, `gpt-oss`, `gptneox`, `granite`, `granite_swa`, `granitehybrid`
 
-`granitehybrid`, `granitemoe`, `graniteswitch`, `grok`, `grovemoe`, `hrm_text`, `hunyuan-dense`, `hunyuan-moe`
+`granitemoe`, `graniteswitch`, `grok`, `grovemoe`, `hrm_text`, `hunyuan-dense`, `hunyuan-moe`, `hunyuan_vl`
 
-`hunyuan_vl`, `hy_v3`, `hy_v4`, `hy_v4_flash`, `inkling2`, `inkling2_loop`, `internlm2`, `jais`
+`hy_v3`, `hy_v4`, `hy_v4_flash`, `inkling2`, `inkling2_loop`, `jais`, `jais2`, `jamba`
 
-`jais2`, `jamba`, `jina-bert-v2`, `jina-bert-v3`, `k2-horizon`, `kimi-k3`, `kimi-k31`, `kimi-linear`
+`jina-bert-v2`, `jina-bert-v3`, `k2-horizon`, `kimi-k3`, `kimi-k31`, `kimi-linear`, `kokoro`, `kolibri1`
 
-`kokoro`, `kolibri1`, `laguna`, `lfm2moe`, `lfm3`, `limite`, `llada`, `llada-moe`
+`laguna`, `lfm2moe`, `lfm3`, `limite`, `llada`, `llada-moe`, `llama-embed`, `llama4`
 
-`llama-embed`, `llama4`, `maincoder`, `maion-coder`, `mamba`, `mamba2`, `maple`, `mellum`
+`maion-coder`, `mamba`, `mamba2`, `maple`, `mellum`, `metis16`, `mimo2`, `minicpm`
 
-`metis16`, `mimo2`, `minicpm`, `minicpm3`, `minicpm5_moe`, `minimax-01`, `minimax-m2`, `minimax-m3`
+`minicpm3`, `minicpm5_moe`, `minimax-01`, `minimax-m2`, `minimax-m3`, `mistral-large4`, `mistral3`, `mistral4`
 
-`mistral-large4`, `mistral3`, `mistral4`, `modern-bert`, `moshi`, `mpt`, `muse-glimmer`, `muse-spark`
+`modern-bert`, `moshi`, `mpt`, `muse-glimmer`, `muse-spark`, `nanbeige`, `nemotron`, `nemotron_h`
 
-`nanbeige`, `nemotron`, `nemotron_h`, `nemotron_h_moe`, `neo-bert`, `nomic-bert`, `nomic-bert-moe`, `olmo`
+`nemotron_h_moe`, `neo-bert`, `nomic-bert`, `nomic-bert-moe`, `olmo`, `olmo2`, `olmoe`, `openelm`
 
-`olmo2`, `olmoe`, `openelm`, `orion`, `paddleocr`, `pangu-embedded`, `phi2`, `phimoe`
+`orion`, `paddleocr`, `pangu-embedded`, `phi2`, `phimoe`, `plamo`, `plamo2`, `plamo3`
 
-`plamo`, `plamo2`, `plamo3`, `plm`, `pockettts`, `qwen`, `qwen2moe`, `qwen2vl`
+`plm`, `pockettts`, `qwen2moe`, `qwen2vl`, `qwen35moe`, `qwen3next`, `qwen3tts`, `qwen3vlmoe`
 
-`qwen35moe`, `qwen3next`, `qwen3tts`, `qwen3vlmoe`, `qwen4exp`, `raon1`, `refact`, `ricursive`
+`qwen4exp`, `raon1`, `refact`, `ricursive`, `rnd1`, `rwkv6`, `rwkv6qwen2`, `rwkv7`
 
-`rnd1`, `rwkv6`, `rwkv6qwen2`, `rwkv7`, `seed_oss`, `sensenova_u1`, `smallthinker`, `smollm3`
+`sensenova_u1`, `smallthinker`, `smollm3`, `spark2_5`, `stablelm`, `starcoder`, `starcoder2`, `step35`
 
-`spark2_5`, `stablelm`, `starcoder`, `starcoder2`, `step35`, `t5`, `t5encoder`, `talkie`
+`t5`, `t5encoder`, `talkie`, `tiny-voca`, `vllm-decision2`, `wavtokenizer-dec`, `xing4_0`, `zaya1`
 
-`tiny-voca`, `vllm-decision2`, `wavtokenizer-dec`, `xing4_0`, `xverse`, `zaya1`, `zonos3`
+`zonos3`
 
 </details>
 

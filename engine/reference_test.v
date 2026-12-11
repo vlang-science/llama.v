@@ -399,6 +399,13 @@ fn test_stories_matches_pinned_llama_cpp() ! {
 	compare_reference('stories', os.join_path(@VMODROOT, 'models'), none)!
 }
 
+fn test_text_decoder_layouts_match_pinned_llama_cpp() ! {
+	models := os.join_path(@VMODROOT, 'tests', 'reference', 'text-models')
+	for architecture in grouped_attention_architectures {
+		compare_reference('text-' + architecture, models, none)!
+	}
+}
+
 fn test_extended_llama_cpp_reference() ! {
 	if os.getenv('LLAMA_V_EXTENDED_PARITY') == '1' {
 		models := os.join_path(@VMODROOT, 'models')

@@ -9,33 +9,37 @@ enum RopeLayout {
 	split_half
 }
 
+const grouped_attention_architectures = ['exaone', 'internlm2', 'maincoder', 'qwen', 'seed_oss',
+	'xverse']
+
 struct Config {
-	dim          int
-	hidden       int
-	heads        int
-	kv_heads     int
-	head_size    int
-	q_size       int
-	kv_size      int
-	layers       int
-	context      int
-	pooling      u32
-	epsilon      f32
-	rope_base    f32
-	rope_factor  f32 = 1
-	rope_width   int
-	rope_layout  RopeLayout
-	bitnet       bool
-	phi3         bool
-	phi3_rope    Phi3Rope
-	qwen3vl      Qwen3VLConfig
-	expert_count int
-	experts_used int
-	expert_scale f32
-	delta        DeltaConfig
-	short_conv   ShortConvConfig
-	gemma        GemmaConfig
-	gemma4       Gemma4Config
+	dim                int
+	hidden             int
+	heads              int
+	kv_heads           int
+	head_size          int
+	q_size             int
+	kv_size            int
+	layers             int
+	context            int
+	pooling            u32
+	epsilon            f32
+	rope_base          f32
+	rope_factor        f32 = 1
+	rope_width         int
+	rope_layout        RopeLayout
+	qk_norm_after_rope bool
+	bitnet             bool
+	phi3               bool
+	phi3_rope          Phi3Rope
+	qwen3vl            Qwen3VLConfig
+	expert_count       int
+	experts_used       int
+	expert_scale       f32
+	delta              DeltaConfig
+	short_conv         ShortConvConfig
+	gemma              GemmaConfig
+	gemma4             Gemma4Config
 
 	bidirectional    bool
 	embedding_gemma2 GemmaEmbedding2Config
@@ -199,6 +203,12 @@ fn read_config(g &Gguf, architecture string) !Config {
 		return error('invalid MoE expert counts')
 	}
 	mut hidden := ffn_length
+	if architecture == 'qwen' {
+		if hidden % 2 != 0 {
+			return error('invalid Qwen feed-forward width')
+		}
+		hidden /= 2
+	}
 	if is_qwen3_moe {
 		expert_length := g.optional[u32]('qwen3moe.expert_feed_forward_length', 0)!
 		hidden = if expert_length > 0 { expert_length } else { ffn_length / experts_used }
@@ -227,30 +237,39 @@ fn read_config(g &Gguf, architecture string) !Config {
 		}
 	}
 	config := Config{
-		dim:          int(dim)
-		hidden:       int(hidden)
-		heads:        int(heads)
-		kv_heads:     int(kv_heads)
-		head_size:    int(head_size)
-		q_size:       int(q_size)
-		kv_size:      int(u64(head_size) * kv_heads)
-		layers:       int(layers)
-		context:      int(context)
-		pooling:      g.optional[u32]('${architecture}.pooling_type', 0)!
-		epsilon:      epsilon
-		rope_base:    rope_base
-		rope_factor:  if rope_scaling == 'none' { f32(1) } else { rope_factor }
-		rope_width:   if is_gpt2 { 0 } else { int(rope_width) }
-		rope_layout:  if architecture == 'llama' { .interleaved } else { .split_half }
-		bitnet:       is_bitnet
-		phi3:         is_phi3
-		phi3_rope:    if is_phi3 { read_phi3_rope(g, rope_width, context)! } else { Phi3Rope{} }
-		qwen3vl:      qwen3vl
-		expert_count: int(expert_count)
-		experts_used: int(experts_used)
-		expert_scale: expert_scale
-		delta:        if is_qwen35 { read_delta_config(g)! } else { DeltaConfig{} }
-		short_conv:   short_conv
+		dim:                int(dim)
+		hidden:             int(hidden)
+		heads:              int(heads)
+		kv_heads:           int(kv_heads)
+		head_size:          int(head_size)
+		q_size:             int(q_size)
+		kv_size:            int(u64(head_size) * kv_heads)
+		layers:             int(layers)
+		context:            int(context)
+		pooling:            g.optional[u32]('${architecture}.pooling_type', 0)!
+		epsilon:            epsilon
+		rope_base:          rope_base
+		rope_factor:        if rope_scaling == 'none' { f32(1) } else { rope_factor }
+		rope_width:         if is_gpt2 { 0 } else { int(rope_width) }
+		rope_layout:        if architecture in ['llama', 'internlm2', 'maincoder', 'xverse'] {
+			.interleaved
+		} else {
+			.split_half
+		}
+		qk_norm_after_rope: architecture == 'maincoder'
+		bitnet:             is_bitnet
+		phi3:               is_phi3
+		phi3_rope:          if is_phi3 {
+			read_phi3_rope(g, rope_width, context)!
+		} else {
+			Phi3Rope{}
+		}
+		qwen3vl:            qwen3vl
+		expert_count:       int(expert_count)
+		experts_used:       int(experts_used)
+		expert_scale:       expert_scale
+		delta:              if is_qwen35 { read_delta_config(g)! } else { DeltaConfig{} }
+		short_conv:         short_conv
 
 		bidirectional:    is_gemma_embedding
 		embedding_gemma2: encoder
@@ -264,8 +283,10 @@ fn read_config(g &Gguf, architecture string) !Config {
 
 fn load_model(source &Gguf, options ModelOptions) !Model {
 	architecture := source.value[string]('general.architecture')!
+	grouped_attention := architecture in grouped_attention_architectures
 	if architecture !in ['llama', 'qwen2', 'qwen3', 'qwen3moe', 'qwen35', 'qwen3vl', 'lfm2', 'gpt2',
-		'gemma', 'gemma2', 'gemma3', 'gemma4', 'gemma-embedding', 'gemma-embedding2', 'phi3', 'bitnet'] {
+		'gemma', 'gemma2', 'gemma3', 'gemma4', 'gemma-embedding', 'gemma-embedding2', 'phi3', 'bitnet']
+		&& !grouped_attention {
 		return error('unsupported model architecture: ${architecture}')
 	}
 	lora_budget := source.check_weight_budget(options)!
@@ -294,6 +315,9 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 	tied_gemma := architecture in ['gemma', 'gemma2']
 	is_gemma_embedding2 := c.embedding_gemma2.layer_width > 0
 	has_output := !c.bitnet && !tied_gemma && !is_gemma_embedding2 && 'output.weight' in g.tensors
+	if architecture in ['internlm2', 'qwen', 'xverse'] && !has_output {
+		return error('missing tensor output.weight')
+	}
 	has_output_bias := is_gpt2 && 'output.bias' in g.tensors
 	classifier_bias := if has_output_bias { g.vector('output.bias', vocab_size)! } else { []f32{} }
 	classifier := if has_output {
@@ -313,9 +337,14 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 	}
 	is_qwen35 := architecture == 'qwen35'
 	has_post_norm := architecture in ['gemma2', 'gemma3'] || c.bidirectional
-	ffn_norm_name := if is_qwen35 { 'post_attention_norm.weight' } else { 'ffn_norm.weight' }
+	ffn_norm_name := if is_qwen35 || architecture == 'seed_oss' {
+		'post_attention_norm.weight'
+	} else {
+		'ffn_norm.weight'
+	}
 	has_attention_bias := architecture == 'qwen2'
-	has_qk_norm := architecture in ['qwen3', 'qwen3moe', 'qwen35', 'qwen3vl', 'lfm2', 'gemma3'] || c.bidirectional
+	has_qk_norm := architecture in ['qwen3', 'qwen3moe', 'qwen35', 'qwen3vl', 'lfm2', 'gemma3',
+		'maincoder'] || c.bidirectional
 	dense_attention_count := 4 + 3 * int(has_attention_bias) + 2 * int(has_qk_norm)
 	ffn_tensor_count := if c.phi3 { 2 } else { 3 + int(c.expert_count > 0) }
 	mut expected_count := 2 + int(has_output) + 2 * int(is_gpt2) + int(has_output_bias)
@@ -323,7 +352,7 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 	expected_count += 3 * int(is_gemma_embedding2)
 	expected_count += int(c.phi3_rope.short_factors.len > 0) + int(c.phi3_rope.long_factors.len > 0)
 	mut rope_freq := c.rope_frequencies()
-	if architecture == 'llama' && 'rope_freqs.weight' in g.tensors {
+	if architecture in ['llama', 'exaone'] && 'rope_freqs.weight' in g.tensors {
 		factors := g.vector('rope_freqs.weight', rope_freq.len)!
 		for i, factor in factors {
 			if factor <= 0 || math.is_nan(factor) || math.is_inf(factor, 0) {
@@ -340,7 +369,8 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 		recurrent := c.delta.recurrent(i)
 		convolution := c.short_conv.recurrent(i)
 		gemma_qkv := tied_gemma || architecture == 'gemma-embedding'
-		fused_attention := is_gpt2 || ((c.phi3 || gemma_qkv) && prefix + 'attn_qkv.weight' in g.tensors)
+		fused_attention := is_gpt2 || architecture == 'qwen'
+			|| ((c.phi3 || gemma_qkv || grouped_attention) && prefix + 'attn_qkv.weight' in g.tensors)
 		attention_count := if recurrent {
 			9
 		} else if convolution {
@@ -364,8 +394,11 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 		} else {
 			load_attention(g, prefix, shape, has_attention_bias, has_qk_norm)!
 		}
-		if gemma_qkv {
-			biases := gemma_attention_biases(g, prefix, c, fused_attention)!
+		if gemma_qkv || grouped_attention {
+			biases := qkv_biases(g, prefix, shape, fused_attention)!
+			if architecture == 'qwen' && biases.qkv.len == 0 {
+				return error('missing tensor ${prefix}attn_qkv.bias')
+			}
 			expected_count += int(biases.qkv.len > 0) + int(biases.q.len > 0) +
 				int(biases.k.len > 0) + int(biases.v.len > 0)
 			attention_weights = AttentionWeights{
@@ -753,13 +786,17 @@ fn (layer &AttentionWeights) positioned_qkv(normed []f32, c Config, cosine []f32
 		}
 		q = unsafe { q[..c.q_size] }
 	}
-	if layer.q_norm.len > 0 {
+	if layer.q_norm.len > 0 && !c.qk_norm_after_rope {
 		round_variance := c.gemma.query_scale > 0 || c.qwen3vl.rope_axes.len > 0
 		rms_norm_heads(mut q, layer.q_norm, c.epsilon, round_variance: round_variance)
 		rms_norm_heads(mut k, layer.k_norm, c.epsilon, round_variance: round_variance)
 	}
 	rotate(mut q, c.head_size, c.rope_layout, cosine, sine)
 	rotate(mut k, c.head_size, c.rope_layout, cosine, sine)
+	if c.qk_norm_after_rope {
+		rms_norm_heads(mut q, layer.q_norm, c.epsilon, round_variance: true)
+		rms_norm_heads(mut k, layer.k_norm, c.epsilon, round_variance: true)
+	}
 	if c.gemma.query_scale > 0 {
 		float32.scal_unitary(c.gemma.query_scale, mut q)
 	} else if c.phi3 {
