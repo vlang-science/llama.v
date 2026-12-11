@@ -1,0 +1,51 @@
+---
+name: "🚀 Feature Request"
+description: Suggest an enhancement, model architecture, or backend improvement for llama.v
+title: "(short issue description)"
+labels: [enhancement]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the feature
+      description: A clear and concise description of the feature or model support you are proposing.
+    validations:
+      required: true
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use Case
+      description: Why do you need this feature?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: |
+        Suggest how this fits into `llama.v`'s `engine` module, CLI, or backend architecture.
+    validations:
+      required: false
+  - type: checkboxes
+    id: ack
+    attributes:
+      label: Acknowledgements
+      options:
+        - label: I may be able to implement this feature request
+          required: false
+        - label: This feature preserves reference parity and existing backend support
+          required: false
+  - type: input
+    id: version
+    attributes:
+      label: llama.v version used
+      description: SemVer tag or git commit SHA of `llama.v`.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment details (OS, V version, GPU/backend)
+      description: You can use `v doctor` to fill up this section.
+    validations:
+      required: true

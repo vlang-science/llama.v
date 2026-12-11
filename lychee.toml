@@ -1,0 +1,19 @@
+# Link checking for public documentation. Portal route /llama.v/ is deployed separately;
+# GitHub Projects pages require authenticated browser sessions.
+exclude_path = [
+  ".github/danger/package-lock.json",
+  "megalinter-reports",
+]
+
+exclude = [
+  '^https://vlang-science\.github\.io/llama\.v(?:/.*)?$',
+  '^https://github\.com/orgs/vlang-science/projects/.*$',
+]
+
+timeout = 30
+max_retries = 5
+retry_wait_time = 10
+
+[hosts."github.com"]
+concurrency = 1
+request_interval = "1s"

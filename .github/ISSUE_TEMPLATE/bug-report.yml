@@ -1,0 +1,71 @@
+---
+name: "🐛 Bug Report"
+description: Report a non-security bug in llama.v
+title: "(short issue description)"
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ **Security notice:** Do **not** report suspected memory-safety, parser, or code-execution
+        vulnerabilities in public issues. Use GitHub Private Vulnerability Reporting in
+        [`SECURITY.md`](https://github.com/vlang-science/llama.v/blob/main/SECURITY.md).
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: What is the problem? A clear and concise description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: current
+    attributes:
+      label: Current Behavior
+      description: |
+        What actually happened? Please include full errors, CLI output, and logs.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Steps
+      description: |
+        Provide the CLI command or minimal V snippet, GGUF model/quantization, and backend
+        (`cpu`, `vulkan`, `cuda`, `metal`, `opencl`) that reproduces the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Possible Solution
+      description: Suggest a fix or root cause if known.
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: V version
+      description: Output of `v version` (e.g. `V 0.5.3 ...`).
+    validations:
+      required: true
+  - type: input
+    id: tool-version
+    attributes:
+      label: llama.v version / commit
+      description: SemVer tag or git commit SHA of `llama.v`.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment details (OS, GPU/driver, backend)
+      description: Output of `v doctor` and relevant GPU/driver details.
+    validations:
+      required: true

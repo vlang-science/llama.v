@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="llamav-title llamav-desc">
+  <title id="llamav-title">llama.v — Native LLM &amp; Multimodal GGUF Inference Engine in V</title>
+  <desc id="llamav-desc">Official V emblem framed inside a stylized geometric llama silhouette and neural inference crest with an interlaced token-stream wave in warm amber, rose coral, and magenta on a transparent background.</desc>
+  <defs>
+    <linearGradient id="lv-v-left" x1="15%" y1="5%" x2="75%" y2="95%">
+      <stop offset="0%" stop-color="#6998D4"/>
+      <stop offset="100%" stop-color="#4A79B8"/>
+    </linearGradient>
+    <linearGradient id="lv-v-right" x1="85%" y1="5%" x2="25%" y2="95%">
+      <stop offset="0%" stop-color="#516E94"/>
+      <stop offset="100%" stop-color="#3B5373"/>
+    </linearGradient>
+    <linearGradient id="lv-amber" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#F97316"/>
+    </linearGradient>
+    <linearGradient id="lv-coral" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FB7185"/>
+      <stop offset="100%" stop-color="#E11D48"/>
+    </linearGradient>
+    <linearGradient id="lv-magenta" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F472B6"/>
+      <stop offset="100%" stop-color="#C026D3"/>
+    </linearGradient>
+    <linearGradient id="lv-wave" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="50%" stop-color="#F43F5E"/>
+      <stop offset="100%" stop-color="#D946EF"/>
+    </linearGradient>
+    <linearGradient id="lv-frame-full" x1="0%" y1="15%" x2="100%" y2="85%">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="32%" stop-color="#F97316"/>
+      <stop offset="68%" stop-color="#E11D48"/>
+      <stop offset="100%" stop-color="#D946EF"/>
+    </linearGradient>
+
+    <!-- Exact negative-space knockout on V where foreground token-stream wave crosses -->
+    <mask id="lv-v-knockout" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="white"/>
+      <path d="M 126 314 C 176 260, 214 368, 256 320 C 298 272, 336 372, 386 314" fill="none" stroke="black" stroke-width="29" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+
+    <!-- Knockout on back compute grid where V passes in front -->
+    <mask id="lv-back-knockout" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="white"/>
+      <g transform="translate(128, 152) scale(0.51)" fill="black" stroke="black" stroke-width="22" stroke-linejoin="round">
+        <path d="M 318.422 453.543 L 463.705 49.541 C 466.168 42.689 462.285 37.693 455.037 38.392 L 340.786 49.398 C 333.539 50.097 325.71 56.246 323.316 63.121 L 188.843 449.216 C 186.447 456.091 190.414 461.673 197.695 461.673 L 308.901 461.673 C 312.541 461.673 316.497 458.893 317.729 455.466 L 318.422 453.543 Z"/>
+        <path d="M 44.963 38.392 L 159.214 49.398 C 166.461 50.097 174.298 56.243 176.704 63.115 L 314.022 455.448 C 315.224 458.885 313.245 461.673 309.604 461.673 L 197.695 461.673 C 190.414 461.673 182.502 456.111 180.038 449.259 L 36.295 49.541 C 33.832 42.689 37.715 37.693 44.963 38.392 Z"/>
+      </g>
+    </mask>
+  </defs>
+
+  <!-- 1. Subtle quantized tensor / KV-cache grid behind V -->
+  <g mask="url(#lv-back-knockout)" fill="none" stroke-linecap="round">
+    <path d="M 106 232 L 406 232 M 136 374 L 376 374 M 256 128 L 256 446" stroke="#7B93B2" stroke-width="7" stroke-dasharray="10 10" opacity="0.46"/>
+    <!-- Subtle inner ear highlights -->
+    <path d="M 150 144 L 166 78 L 194 128" stroke="url(#lv-amber)" stroke-width="9" stroke-linejoin="round" opacity="0.52"/>
+    <path d="M 362 144 L 346 78 L 318 128" stroke="url(#lv-magenta)" stroke-width="9" stroke-linejoin="round" opacity="0.52"/>
+  </g>
+
+  <!-- 2. Seamless closed geometric llama-eared inference crest -->
+  <path d="M 210 128 L 162 50 L 122 146 L 78 242 L 116 376 L 256 458 L 396 376 L 434 242 L 390 146 L 350 50 L 302 128 Z" fill="none" stroke="url(#lv-frame-full)" stroke-width="18.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- 3. Official V emblem centered cleanly inside the llama crest -->
+  <g mask="url(#lv-v-knockout)">
+    <g transform="translate(128, 152) scale(0.51)">
+      <path d="M 318.422 453.543 L 463.705 49.541 C 466.168 42.689 462.285 37.693 455.037 38.392 L 340.786 49.398 C 333.539 50.097 325.71 56.246 323.316 63.121 L 188.843 449.216 C 186.447 456.091 190.414 461.673 197.695 461.673 L 308.901 461.673 C 312.541 461.673 316.497 458.893 317.729 455.466 L 318.422 453.543 Z" fill="url(#lv-v-right)"/>
+      <path d="M 244.0 278.0 L 258.5 268.0 L 323.5 453.0 L 309.0 461.673 L 300.0 456.0 Z" fill="#1E2D40" opacity="0.28"/>
+      <path d="M 44.963 38.392 L 159.214 49.398 C 166.461 50.097 174.298 56.243 176.704 63.115 L 314.022 455.448 C 315.224 458.885 313.245 461.673 309.604 461.673 L 197.695 461.673 C 190.414 461.673 182.502 456.111 180.038 449.259 L 36.295 49.541 C 33.832 42.689 37.715 37.693 44.963 38.392 Z" fill="url(#lv-v-left)"/>
+    </g>
+  </g>
+
+  <!-- 4. Foreground multimodal / token-stream inference wave weaving across V -->
+  <path d="M 126 314 C 176 260, 214 368, 256 320 C 298 272, 336 372, 386 314" fill="none" stroke="url(#lv-wave)" stroke-width="15.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- 5. Crisp geometric vertex & token-stream nodes -->
+  <g>
+    <!-- Ear tips -->
+    <circle cx="162" cy="50" r="18" fill="url(#lv-amber)"/>
+    <circle cx="162" cy="50" r="6.8" fill="#FFFFFF" opacity="0.92"/>
+    <circle cx="350" cy="50" r="18" fill="url(#lv-magenta)"/>
+    <circle cx="350" cy="50" r="6.8" fill="#FFFFFF" opacity="0.92"/>
+    <!-- Cheek compute vertices -->
+    <circle cx="78" cy="242" r="17" fill="url(#lv-amber)"/>
+    <circle cx="78" cy="242" r="6.5" fill="#FFFFFF" opacity="0.92"/>
+    <circle cx="434" cy="242" r="17" fill="url(#lv-magenta)"/>
+    <circle cx="434" cy="242" r="6.5" fill="#FFFFFF" opacity="0.92"/>
+    <!-- Chin anchor node -->
+    <circle cx="256" cy="458" r="19" fill="url(#lv-coral)"/>
+    <circle cx="256" cy="458" r="7.2" fill="#FFFFFF" opacity="0.92"/>
+    <!-- Token-stream wave terminal nodes -->
+    <circle cx="126" cy="314" r="12" fill="url(#lv-amber)"/>
+    <circle cx="126" cy="314" r="4.5" fill="#FFFFFF" opacity="0.92"/>
+    <circle cx="386" cy="314" r="12" fill="url(#lv-magenta)"/>
+    <circle cx="386" cy="314" r="4.5" fill="#FFFFFF" opacity="0.92"/>
+  </g>
+</svg>
