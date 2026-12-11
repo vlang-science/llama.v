@@ -8,8 +8,8 @@ body:
     attributes:
       value: |
         ⚠️ **Security notice:** Do **not** report suspected memory-safety, parser, or code-execution
-        vulnerabilities in public issues. Use GitHub Private Vulnerability Reporting in
-        [`SECURITY.md`](https://github.com/vlang-science/llama.v/blob/main/SECURITY.md).
+        vulnerabilities in public issues. Use GitHub Private Vulnerability Reporting via
+        [Security Advisories](https://github.com/vlang-science/llama.v/security/advisories/new).
   - type: textarea
     id: description
     attributes:
