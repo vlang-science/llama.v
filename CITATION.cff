@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+title: "llama.v"
+message: "If you use llama.v in research or engineering work, please cite it using the metadata from this file."
+type: software
+authors:
+  - name: "Yuu"
+    alias: "james-yusuke"
+  - name: "Vlang Science Contributors"
+repository-code: "https://github.com/vlang-science/llama.v"
+url: "https://vlang-science.github.io/llama.v/"
+license: MIT
+version: "0.1.0"
+date-released: "2026-12-11"
+keywords:
+  - vlang
+  - llama
+  - gguf
+  - llm-inference
+  - vulkan
+  - cuda
+  - metal
+  - opencl
+  - vlang-science

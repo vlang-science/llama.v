@@ -1,0 +1,11 @@
+{
+  "Globs": [
+    "**/.git/**",
+    "**/tests/reference/**",
+    "**/models/**",
+    "**/licenses/**",
+    "**/shaders/**",
+    "**/megalinter-reports/**",
+    "**/*megalinter_file_names_cspell.txt"
+  ]
+}

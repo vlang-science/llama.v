@@ -1,6 +1,29 @@
-# llama.v
+<div align="center">
+  <p>
+    <img
+      width="160"
+      height="160"
+      src="assets/llama-v-logo.svg"
+      alt="llama.v logo"
+    >
+  </p>
+  <h1>llama.v</h1>
 
-[English](README.md) · 日本語
+Created and led by [@james-yusuke](https://github.com/james-yusuke) (`Yuu`) · Part of [Vlang Science](https://github.com/vlang-science)
+
+[English](README.md) · 日本語 ·
+[Vlang Science](https://github.com/vlang-science) ·
+[Portal](https://vlang-science.github.io/llama.v/) ·
+[Project #9](https://github.com/orgs/vlang-science/projects/9) ·
+[Maintainers](MAINTAINERS.md)
+
+[![CI](https://github.com/vlang-science/llama.v/actions/workflows/ci.yml/badge.svg)](https://github.com/vlang-science/llama.v/actions/workflows/ci.yml)
+[![Portal](https://img.shields.io/badge/Portal-llama.v-0F766E?logo=githubpages&logoColor=white)](https://vlang-science.github.io/llama.v/)
+[![Project #9](https://img.shields.io/badge/Project-%239-2563EB?logo=github&logoColor=white)](https://github.com/orgs/vlang-science/projects/9)
+[![V 0.5.3+](https://img.shields.io/badge/V-0.5.3%2B-5D87BF?logo=v&logoColor=white)](https://vlang.io/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+</div>
 
 Llama、Qwen、Gemma、GPT-2、LFM2 などの小型 GGUF モデルで文章を生成する V 言語の CLI です。CPU、Vulkan、NVIDIA CUDA、Apple Metal、OpenCL で線形射影を実行できます。
 
@@ -224,7 +247,7 @@ VTL はテンソルの保持と Vulkan の密行列射影を担当します。CP
 
 GitHub Actions はプルリクエスト、`main` または `test/llama-cpp-v-port` への push、手動実行で動きます。Linux x86-64 の CPU 版・Vulkan 版・OpenCL 版、Apple Silicon Mac の CPU 版・Vulkan 版・Metal 版、Windows x86-64 の CUDA 版をビルドします。macOS の Metal 版と Windows の CUDA 版には OpenCL も含まれます。各パッケージは同梱の `stories260K.gguf` で検証し、Linux の OpenCL ジョブは PoCL の CPU デバイスで量子化射影も実行します。 [ワークフロー](.github/workflows/ci.yml)
 
-`v0.1.0` などのバージョンタグを push すると、同じ検証を通過したアーカイブと `SHA256SUMS` が GitHub Releases に公開されます。macOS の Vulkan 版には MoltenVK が付属します。Linux の Vulkan 版には Vulkan ローダー（Ubuntu では `libvulkan1`）が必要で、`--gpu` で実行するには GPU 用ドライバーも必要です。 [GitHub Releases](https://github.com/james-yusuke/llama.v/releases)
+`v0.1.0` などのバージョンタグを push すると、同じ検証を通過したアーカイブと `SHA256SUMS` が GitHub Releases に公開されます。macOS の Vulkan 版には MoltenVK が付属します。Linux の Vulkan 版には Vulkan ローダー（Ubuntu では `libvulkan1`）が必要で、`--gpu` で実行するには GPU 用ドライバーも必要です。 [GitHub Releases](https://github.com/vlang-science/llama.v/releases)
 
 ## 対応範囲
 
