@@ -3,4 +3,5 @@
 *.gguf
 !/models/stories260K.gguf
 !/tests/reference/adapters/*.gguf
+!/tests/reference/text-models/*.gguf
 /.build/

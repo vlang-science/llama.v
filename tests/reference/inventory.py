@@ -10,6 +10,30 @@ from generate import HERE, REFERENCE, verify_checkout
 INVENTORY = HERE.parent.parent / "docs" / "pinned-inference-inventory.md"
 UPSTREAM = f"https://github.com/ggml-org/llama.cpp/blob/{REFERENCE}"
 MODEL_EVIDENCE = {
+    "baichuan": "[13B-style ALiBi decoder replay](../tests/reference/text-models/baichuan.json)",
+    "bloom": "[F32 ALiBi and BPE replay](../tests/reference/text-models/bloom.json)",
+    "codeshell": "[F32 tied token embeddings and BPE replay](../tests/reference/text-models/codeshell.json)",
+    "gptneox": "[F32 parallel residual replay](../tests/reference/text-models/gptneox.json), "
+               "[Pythia 14M mixed-quant replay](../tests/reference/pythia-14m.json)",
+    "olmo": "[F32 non-affine LayerNorm and QKV clamp replay](../tests/reference/text-models/olmo.json)",
+    "orion": "[F32 LayerNorm and gated feed-forward replay](../tests/reference/text-models/orion.json)",
+    "phi2": "[F32 partial RoPE and parallel feed-forward replay](../tests/reference/text-models/phi2.json)",
+    "starcoder": "[F32 learned positions and BPE replay](../tests/reference/text-models/starcoder.json)",
+    "starcoder2": "[F32 RoPE and BPE replay](../tests/reference/text-models/starcoder2.json)",
+    "apertus": "[F32 xIELU decoder replay](../tests/reference/text-models/apertus.json)",
+    "arcee": "[F32 squared-ReLU decoder replay](../tests/reference/text-models/arcee.json)",
+    "chatglm": "[F32 fused SwiGLU decoder replay](../tests/reference/text-models/chatglm.json)",
+    "ernie4_5": "[F32 decoder replay](../tests/reference/text-models/ernie4_5.json), "
+                "[ERNIE 4.5 0.3B Base PT Q8_0](../tests/reference/ernie4_5-0.3b.json)",
+    "glm4": "[F32 fused SwiGLU and post-normalization replay](../tests/reference/text-models/glm4.json)",
+    "plamo": "[F32 parallel feed-forward replay](../tests/reference/text-models/plamo.json)",
+    "smollm3": "[F32 alternating RoPE replay](../tests/reference/text-models/smollm3.json)",
+    "exaone": "[F32 decoder replay](../tests/reference/text-models/exaone.json)",
+    "internlm2": "[F32 decoder replay](../tests/reference/text-models/internlm2.json)",
+    "maincoder": "[F32 decoder replay](../tests/reference/text-models/maincoder.json)",
+    "qwen": "[F32 decoder replay](../tests/reference/text-models/qwen.json)",
+    "seed_oss": "[F32 decoder replay](../tests/reference/text-models/seed_oss.json)",
+    "xverse": "[F32 decoder replay](../tests/reference/text-models/xverse.json)",
     "bitnet": "[BitNet b1.58-large Q2_K](../tests/reference/bitnet-large-q2-k.json), "
               "[TQ2_0 layers](../tests/reference/bitnet-large-tq2-0.json)",
     "gemma": "[Gemma 2B Instruct Q4_0](../tests/reference/gemma-2b-it.json)",
@@ -74,7 +98,8 @@ WEIGHTS = {"F32", "F16", "BF16", "Q1_0", "Q2_0", "Q4_0", "Q4_1", "Q5_0", "Q5_1",
            "MXFP4", "NVFP4", "F8_E4M3", "TQ1_0", "TQ2_0"}
 AUXILIARY_TENSORS = {"Q8_1", "Q8_K", "I8", "I16", "I32", "I64", "F64"}
 VOCAB = {"SPM", "BPE"}
-PRETOKENIZERS = {"GPT2", "LLAMA3", "QWEN2", "QWEN35", "SMOLLM", "GEMMA4"}
+PRETOKENIZERS = {"BLOOM", "CHATGLM4", "CODESHELL", "EXAONE", "GEMMA4", "GPT2", "LLAMA3",
+                 "OLMO", "QWEN2", "QWEN35", "SMOLLM", "STARCODER"}
 PROJECTORS = {"gemma3", "gemma4a", "gemma4v", "qwen3a", "qwen3vl_merger"}
 BACKENDS = {"CPU", "CUDA", "METAL", "OpenCL", "Vulkan"}
 

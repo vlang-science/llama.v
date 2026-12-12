@@ -282,6 +282,7 @@ Qwen3.5 と LFM2 では、コンテキスト作成時に `recurrent_rollback_slo
 - Gemma 3 270M Instruct Q8_0 は局所アテンションと全区間アテンションで別々の RoPE 設定を使います。Apple M4 の CPU・Vulkan・Metal でトークン比較が通りました。会話用の区切りトークンはプロンプトに含めます。 [モデルの取得と実行例](models/README-ja.md#取得と実行)
 - Gemma 4 E2B Instruct Q4_0 はテキスト・画像・音声・動画から文章を生成します。`--mmproj` とともに `--image`、`--audio`、`--video` で入力を指定します。 [モデルの取得と実行例](models/README-ja.md#取得と実行)
 - Gemma 4 26B-A4B Instruct IQ1_S はテキスト生成に対応します。各 MoE 層では共有 FFN を実行し、トークンごとに128個のエキスパートから8個を選びます。 [取得と実行例](models/README-ja.md#gemma-4-26b-a4b-instruct-moe)
+- GPT-NeoX、OLMo、SmolLM3、GLM4、ERNIE 4.5、BLOOM、StarCoder などのテキスト生成に対応します。動作確認した GGUF の構成は対応表から確認できます。 [モデル構造の対応表](docs/pinned-inference-inventory.md#gguf-model-architectures)
 - `Qwen2.5-0.5B-Instruct` 公式 Q4_0 と `Tiny-Moe` の Q8_0 は、CPU と Apple M4 の Vulkan で動作確認済みです。 [モデルの取得と実行例](models/README-ja.md)
 - `Loggenix MoE 0.12B-A0.08B` v2 の Q8_0 は、CPU と Apple M4 の Vulkan で動作確認済みです。公開設定でトークンごとに8個中2個のエキスパートを選びます。 [Loggenix の取得と実行例](models/README-ja.md#取得と実行)
 
