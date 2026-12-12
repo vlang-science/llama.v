@@ -78,6 +78,10 @@ flowchart LR
 
 Run these commands from the repository root after building `llama-v`. The quick start uses the bundled `stories260K`. [Build and quick start](../README.md#run-on-cpu)
 
+ERNIE 4.5 0.3B Base PT Q8_0 and Pythia 14M Q3_K_M have CPU reference
+comparisons with the pinned llama.cpp. The comparison includes the exact GGUF
+downloads, model licenses, and fixture hashes. [Text decoder comparisons](../docs/engine-parity.md#text-decoder-comparisons)
+
 <details>
 <summary>TinyGemma3 image input</summary>
 
