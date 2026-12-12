@@ -11,14 +11,17 @@ enum BpePreTokenizer {
 	qwen35
 	llama3
 	gemma4
+	bloom
+	chatglm4
 }
 
 struct BpeVocabulary {
-	pre      BpePreTokenizer
-	ranks    map[string]int
-	alphabet []string
-	bytes    map[rune]u8
-	special  map[u8][]int
+	pre           BpePreTokenizer
+	ranks         map[string]int
+	alphabet      []string
+	bytes         map[rune]u8
+	special       map[u8][]int
+	ignore_merges bool
 }
 
 fn new_bpe_tokenizer(g &Gguf, tokens []string, types []i32, algorithm string) !Tokenizer {
@@ -28,12 +31,14 @@ fn new_bpe_tokenizer(g &Gguf, tokens []string, types []i32, algorithm string) !T
 		g.value[string]('tokenizer.ggml.pre')!
 	}
 	pre := match pre_name {
-		'smollm' { BpePreTokenizer.smollm }
-		'gpt-2' { BpePreTokenizer.gpt2 }
+		'smollm', 'codeshell', 'exaone', 'starcoder' { BpePreTokenizer.smollm }
+		'gpt-2', 'olmo', 'phi-2' { BpePreTokenizer.gpt2 }
 		'qwen2', 'deepseek-r1-qwen' { BpePreTokenizer.qwen2 }
 		'qwen35' { BpePreTokenizer.qwen35 }
 		'llama3', 'llama-v3', 'llama-bpe', 'lfm2' { BpePreTokenizer.llama3 }
 		'gemma4' { BpePreTokenizer.gemma4 }
+		'bloom' { BpePreTokenizer.bloom }
+		'chatglm-bpe', 'glm4', 'glm5' { BpePreTokenizer.chatglm4 }
 		else { return error('unsupported GPT-2 BPE pre-tokenizer: ${pre_name}') }
 	}
 	if g.optional[bool]('tokenizer.ggml.add_space_prefix', false)! {
@@ -116,7 +121,14 @@ fn new_bpe_tokenizer(g &Gguf, tokens []string, types []i32, algorithm string) !T
 		end_tokens: end_tokens
 		add_bos:    add_bos
 		add_eos:    g.optional[bool]('tokenizer.ggml.add_eos_token', false)!
-		bpe:        BpeVocabulary{ pre: pre, ranks: ranks, alphabet: alphabet, bytes: bytes, special: special }
+		bpe:        BpeVocabulary{
+			pre:           pre
+			ranks:         ranks
+			alphabet:      alphabet
+			bytes:         bytes
+			special:       special
+			ignore_merges: pre == .llama3 || pre_name in ['glm4', 'glm5']
+		}
 	}
 }
 
@@ -171,7 +183,8 @@ fn (t &Tokenizer) append_bpe_text(text string, bpe &BpeVocabulary, context int, 
 			.smollm, .gpt2 { gpt2_chunk_end(text, start, bpe.pre == .smollm) }
 			.qwen2 { qwen2_chunk_end(text, start) }
 			.qwen35 { bpe_chunk_end(text, start, true, 1) }
-			.llama3 { bpe_chunk_end(text, start, false, 3) }
+			.llama3, .chatglm4 { bpe_chunk_end(text, start, false, 3) }
+			.bloom { bloom_chunk_end(text, start) }
 			.gemma4 { return error('Gemma 4 BPE requires raw UTF-8') }
 		}
 		mut word := strings.new_builder(2 * (end - start))
@@ -179,7 +192,7 @@ fn (t &Tokenizer) append_bpe_text(text string, bpe &BpeVocabulary, context int, 
 			word.write_string(bpe.alphabet[text[pos]])
 		}
 		encoded := word.str()
-		if bpe.pre == .llama3 {
+		if bpe.ignore_merges {
 			if id := t.vocab[encoded] {
 				ids << id
 				if ids.len > context {
@@ -192,6 +205,33 @@ fn (t &Tokenizer) append_bpe_text(text string, bpe &BpeVocabulary, context int, 
 		t.append_merged(encoded, context, mut ids)!
 		start = end
 	}
+}
+
+fn bloom_excluded(character rune) bool {
+	return utf8.is_space(character) || character in [`(`, `)`, `|`, `.`, `,`, `!`, `?`, `…`,
+		`。`, `，`, `、`, `।`, `۔`, `،`]
+}
+
+fn bloom_chunk_end(text string, start int) int {
+	first, width := utf8.decode_rune_at(text, start)
+	mut end := start + width
+	next, next_width := utf8.decode_rune_at(text, end)
+	starts_word := !bloom_excluded(first) || (first == ` ` && next_width > 0
+		&& !bloom_excluded(next))
+	for end < text.len {
+		character, size := utf8.decode_rune_at(text, end)
+		if bloom_excluded(character) == starts_word {
+			break
+		}
+		if !starts_word && character == ` ` {
+			following, following_size := utf8.decode_rune_at(text, end + size)
+			if following_size > 0 && !bloom_excluded(following) {
+				break
+			}
+		}
+		end += size
+	}
+	return end
 }
 
 fn (t &Tokenizer) append_gemma4_text(text string, context int, mut ids []int) ! {

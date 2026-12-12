@@ -3,7 +3,7 @@ module engine
 import math
 import vsl.float.float32
 
-type FeedForward = DenseFfn | GeluFfn | Gemma4Moe | MoeFfn
+type FeedForward = DenseFfn | GeluFfn | Gemma4Moe | MoeFfn | UngatedFfn
 
 struct DenseFfn {
 	gate         &WeightMatrix = unsafe { nil }
@@ -35,9 +35,10 @@ fn load_feed_forward(g &Gguf, prefix string, c Config) !FeedForward {
 }
 
 fn load_dense_ffn(g &Gguf, prefix string, c Config) !DenseFfn {
-	up_rows := if c.phi3 { 2 * c.hidden } else { c.hidden }
+	fused := c.phi3 || c.fused_ffn
+	up_rows := if fused { 2 * c.hidden } else { c.hidden }
 	return DenseFfn{
-		gate:         if c.phi3 {
+		gate:         if fused {
 			unsafe { nil }
 		} else {
 			g.matrix(prefix + 'ffn_gate.weight', c.hidden, c.dim)!

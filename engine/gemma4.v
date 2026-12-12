@@ -364,7 +364,8 @@ fn (m &Model) forward_gemma4(mut x []f32, token int, position int, capacity int,
 		out := weights.project_cached(query, [], layer_config, position, position + 1, base,
 			layer.window, cache, mut backend)!
 		width := c.gemma4.input_width
-		layer.finish(mut x, out, c, i, norm_options, inputs[i * width..(i + 1) * width], mut backend)!
+		layer.finish(mut x, out, c, i, norm_options, inputs[i * width..(i + 1) * width], normed,
+			mut backend)!
 	}
 	return if need_output { rms_norm(x, m.norm, c.epsilon, norm_options) } else { []f32{} }
 }

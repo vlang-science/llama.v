@@ -93,25 +93,25 @@ fn (config GemmaConfig) window_at(layer int) int {
 	}
 }
 
-struct GemmaAttentionBiases {
+struct QkvBiases {
 	qkv []f32
 	q   []f32
 	k   []f32
 	v   []f32
 }
 
-fn gemma_attention_biases(g &Gguf, prefix string, c Config, fused bool) !GemmaAttentionBiases {
+fn qkv_biases(g &Gguf, prefix string, c Config, fused bool) !QkvBiases {
 	fused_name := prefix + 'attn_qkv.bias'
 	if fused && fused_name in g.tensors {
-		return GemmaAttentionBiases{ qkv: g.vector(fused_name, c.q_size + 2 * c.kv_size)! }
+		return QkvBiases{ qkv: g.vector(fused_name, c.q_size + 2 * c.kv_size)! }
 	}
-	return GemmaAttentionBiases{
-		q: optional_gemma_bias(g, prefix + 'attn_q.bias', c.q_size)!
-		k: optional_gemma_bias(g, prefix + 'attn_k.bias', c.kv_size)!
-		v: optional_gemma_bias(g, prefix + 'attn_v.bias', c.kv_size)!
+	return QkvBiases{
+		q: optional_vector(g, prefix + 'attn_q.bias', c.q_size)!
+		k: optional_vector(g, prefix + 'attn_k.bias', c.kv_size)!
+		v: optional_vector(g, prefix + 'attn_v.bias', c.kv_size)!
 	}
 }
 
-fn optional_gemma_bias(g &Gguf, name string, width int) ![]f32 {
+fn optional_vector(g &Gguf, name string, width int) ![]f32 {
 	return if name in g.tensors { g.vector(name, width)! } else { []f32{} }
 }

@@ -101,6 +101,9 @@ fn (model &Model) rotate_cached_key_row(mut data []f32, row int, stride int, rop
 		[]f32{}, []f32{}
 	}
 	for layer, weights in model.layers {
+		if !c.layer_uses_rope(layer) {
+			continue
+		}
 		start := (layer * stride + row) * c.kv_size
 		mut keys := unsafe { data[start..start + c.kv_size] }
 		if weights.window > 0 {

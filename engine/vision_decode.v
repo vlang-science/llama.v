@@ -92,7 +92,7 @@ fn (m &Model) forward_image(rows [][]f32, begin int, capacity int, need_logits b
 		for i, query in queries {
 			projected := layer.attention.project_cached(query, [], c, begin + i, end, layer_start,
 				layer.window, cache, mut backend)!
-			layer.finish(mut hidden[i], projected, c, layer_index, norm_options, [], mut backend)!
+			layer.finish(mut hidden[i], projected, c, layer_index, norm_options, [], [], mut backend)!
 		}
 	}
 	if !need_logits {
