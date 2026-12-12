@@ -1,6 +1,31 @@
-# llama.v
+<div align="center">
+  <p>
+    <img
+      width="188"
+      height="188"
+      src="assets/llama-v-logo.svg"
+      alt="llama.v logo"
+    >
+  </p>
+  <h1>llama.v</h1>
 
-English · [日本語](README-ja.md)
+Created and led by [@james-yusuke](https://github.com/james-yusuke) · Part of [Vlang Science](https://github.com/vlang-science)
+
+English · [日本語](README-ja.md) ·
+[Vlang Science](https://github.com/vlang-science) ·
+[Portal](https://vlang-science.github.io/llama.v/) ·
+[Project #9](https://github.com/orgs/vlang-science/projects/9) ·
+[Maintainers](MAINTAINERS.md) ·
+[Contributing](CONTRIBUTING.md) ·
+[Security](SECURITY.md)
+
+[![CI](https://github.com/vlang-science/llama.v/actions/workflows/ci.yml/badge.svg)](https://github.com/vlang-science/llama.v/actions/workflows/ci.yml)
+[![Portal](https://img.shields.io/badge/Portal-llama.v-0F766E?logo=githubpages&logoColor=white)](https://vlang-science.github.io/llama.v/)
+[![Project #9](https://img.shields.io/badge/Project-%239-2563EB?logo=github&logoColor=white)](https://github.com/orgs/vlang-science/projects/9)
+[![V 0.5.3+](https://img.shields.io/badge/V-0.5.3%2B-5D87BF?logo=v&logoColor=white)](https://vlang.io/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+</div>
 
 llama.v is a command-line tool written in V that generates text with small GGUF models, including Llama, Qwen, Gemma, GPT-2, and LFM2. It supports CPU, Vulkan, NVIDIA CUDA, Apple Metal, and OpenCL projections.
 
@@ -223,7 +248,7 @@ VTL provides tensor storage and dense Vulkan projections. The CPU path imports `
 
 GitHub Actions runs on pull requests, pushes to `main` or `test/llama-cpp-v-port`, and manual dispatches. It builds CPU, Vulkan, and OpenCL packages for Linux x86-64, CPU, Vulkan, and Metal packages for Apple Silicon, and a CUDA package for Windows x86-64. The macOS Metal and Windows CUDA packages also include OpenCL. Each package is tested with `stories260K.gguf`, and the Linux OpenCL job also runs packed projections on the PoCL CPU device. [Workflow](.github/workflows/ci.yml)
 
-Pushing a version tag such as `v0.1.0` runs the same checks and publishes the archives and `SHA256SUMS` to GitHub Releases. The macOS Vulkan package includes MoltenVK. The Linux Vulkan package requires a Vulkan loader (`libvulkan1` on Ubuntu) and a GPU driver for `--gpu`. [GitHub Releases](https://github.com/james-yusuke/llama.v/releases)
+Pushing a version tag such as `v0.1.0` runs the same checks and publishes the archives and `SHA256SUMS` to GitHub Releases. The macOS Vulkan package includes MoltenVK. The Linux Vulkan package requires a Vulkan loader (`libvulkan1` on Ubuntu) and a GPU driver for `--gpu`. [GitHub Releases](https://github.com/vlang-science/llama.v/releases)
 
 ## Model support
 

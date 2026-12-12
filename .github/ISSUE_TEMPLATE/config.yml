@@ -1,0 +1,12 @@
+---
+blank_issues_enabled: false
+contact_links:
+  - name: 🔒 Report a Security Vulnerability (Private)
+    url: https://github.com/vlang-science/llama.v/security/advisories/new
+    about: Privately report security, parser, or memory-safety vulnerabilities
+  - name: 📚 Documentation & Portal
+    url: https://vlang-science.github.io/llama.v/
+    about: Browse llama.v documentation on the Vlang Science Portal
+  - name: 💬 General Question & Issues
+    url: https://github.com/vlang-science/llama.v/issues
+    about: Browse open issues or open a scoped issue before submitting a PR
