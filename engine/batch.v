@@ -81,7 +81,12 @@ fn (mut model Model) make_batch_context(sequence_positions map[int]int, shared_c
 	} else {
 		&SharedKvCache(unsafe { nil })
 	}
-	mut backend := model.new_projector_handle(options)!
+	cache_bytes := if isnil(shared) {
+		model.options.max_cache_bytes - remaining
+	} else {
+		u64(shared.keys.len) * 2 * sizeof(f32)
+	}
+	mut backend := model.new_projector_handle(options, cache_bytes)!
 	mut sequences := map[int]&Context{}
 	for sequence, positions in sequence_positions {
 		cache := if isnil(shared) {

@@ -28,6 +28,24 @@ fn test_select_projection_backend() ! {
 	assert parse_options(['-m', 'model.gguf', '--backend', 'opencl'])!.engine.backend == .opencl
 }
 
+fn test_layer_offload_options() ! {
+	assert parse_options(['-m', 'm', '--gpu'])!.engine.n_gpu_layers == none
+	fixed := parse_options(['-m', 'm', '--n-gpu-layers', '24', '--cpu-moe'])!
+	assert fixed.engine.n_gpu_layers? == 24 && fixed.engine.backend == .gpu && fixed.engine.cpu_moe
+	auto := parse_options(['-m', 'm', '--backend', 'cuda', '--n-gpu-layers', 'auto'])!
+	assert auto.engine.n_gpu_layers? == -1 && auto.engine.backend == .cuda
+	assert parse_options(['-m', 'm', '--n-gpu-layers', '0', '--gpu'])!.engine.backend == .cpu
+	for value in ['', '-1', '+1', '1.5', 'x', '2147483648'] {
+		parse_options(['-m', 'm', '--n-gpu-layers', value]) or { continue }
+		assert false, 'accepted invalid --n-gpu-layers ${value}'
+	}
+	parse_options(['-m', 'm', '--backend', 'cpu', '--n-gpu-layers', '1']) or {
+		assert err.msg().contains('--backend cpu')
+		return
+	}
+	assert false, 'accepted conflicting CPU and GPU requests'
+}
+
 fn test_parse_sampler_stages_and_controls() ! {
 	opts := parse_options(['-m', 'model.gguf', '--top-k', '7', '--min-p', '0.22', '--repeat-last-n',
 		'-1', '--logit-bias', '4-0.25', '--logit-bias', '4+0.5', '--samplers', 'min-p;top-k;temperature',

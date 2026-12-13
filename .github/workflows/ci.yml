@@ -127,7 +127,7 @@ jobs:
           lavapipe=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           test "${#lavapipe[@]}" -eq 1
           VK_DRIVER_FILES="${lavapipe[0]}" LLAMA_V_TEST_VULKAN=1 LLAMA_V_DRAFT_VULKAN=1 \
-            v -prod -d vulkan -d vulkan_software_test test engine/projection_test.v engine/reference_test.v
+            v -prod -d vulkan -d vulkan_software_test test engine/projection_test.v engine/reference_test.v engine/offload_test.v
 
       - name: Install the OpenCL loader and PoCL CPU runtime
         if: matrix.backend == 'opencl'
@@ -137,7 +137,7 @@ jobs:
 
       - name: Test the OpenCL pipeline on PoCL
         if: matrix.backend == 'opencl'
-        run: LLAMA_V_TEST_OPENCL=1 v -prod -d opencl test engine/projection_test.v engine/reference_test.v
+        run: LLAMA_V_TEST_OPENCL=1 v -prod -d opencl test engine/projection_test.v engine/reference_test.v engine/offload_test.v
 
       - name: Prepare macOS Vulkan dependencies
         if: matrix.target == 'macos-arm64-vulkan'
@@ -288,7 +288,7 @@ jobs:
             if actual=$(./"$executable" --backend metal "${args[@]}" 2> metal.log); then
               test "$actual" = "$expected"
               (cd "$GITHUB_WORKSPACE" && LLAMA_V_TEST_METAL=1 \
-                v -prod -d metal test engine/projection_test.v engine/reference_test.v)
+                v -prod -d metal test engine/projection_test.v engine/reference_test.v engine/offload_test.v)
             else
               cat metal.log
               grep -Fxq 'llama-v: Metal device unavailable' metal.log

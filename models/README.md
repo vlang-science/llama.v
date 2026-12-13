@@ -78,6 +78,8 @@ flowchart LR
 
 Run these commands from the repository root after building `llama-v`. The quick start uses the bundled `stories260K`. [Build and quick start](../README.md#run-on-cpu)
 
+For limited VRAM, add `--backend cuda --n-gpu-layers auto` to a text example, or select another compiled GPU backend. Add `--cpu-moe` for the Loggenix or Gemma 4 MoE examples to keep routed experts on the host. Allow for the entire mapped GGUF, including inactive experts, plus decoded weights and the context cache. For files over the default 12 GiB mapping limit, set `--model-budget-mib` to cover all shards. [Layer placement](../README.md#split-projections-between-cpu-and-gpu)
+
 ERNIE 4.5 0.3B Base PT Q8_0 and Pythia 14M Q3_K_M have CPU reference
 comparisons with the pinned llama.cpp. The comparison includes the exact GGUF
 downloads, model licenses, and fixture hashes. [Text decoder comparisons](../docs/engine-parity.md#text-decoder-comparisons)

@@ -24,17 +24,28 @@ enum Q8ActivationMode {
 struct ProjectorHandle {
 	round_q4_0 bool
 	round_q5_0 bool
+	plan       ?OffloadPlan
 mut:
 	q8_activation_mode Q8ActivationMode
 	loras              []LoraSelection
 	control_vector     &ControlVector = unsafe { nil }
-	projector          Projector
+	projector          ProjectionDevice
 }
 
-fn (model &Model) new_projector_handle(options ContextOptions) !&ProjectorHandle {
+fn (mut model Model) new_projector_handle(options ContextOptions, cache_bytes u64) !&ProjectorHandle {
 	loras := model.resolve_loras(options.loras)!
 	model.validate_control_vector(options.control_vector)!
+	mut plan := ?OffloadPlan(none)
+	projector := if isnil(model.offload) {
+		new_projector(model.options.backend)!
+	} else {
+		device, placement := model.offload.acquire()!
+		plan = placement
+		model.offload.report(model.arch, &placement, cache_bytes)
+		device
+	}
 	return &ProjectorHandle{
+		plan:               plan
 		q8_activation_mode: if model.config.gemma.embedding_scale > 0 {
 			.opencl_integer
 		} else if model.arch == 'qwen3vl' {
@@ -48,7 +59,7 @@ fn (model &Model) new_projector_handle(options ContextOptions) !&ProjectorHandle
 		round_q4_0:         model.arch in ['gemma', 'gemma2', 'gptneox']
 			|| (model.arch == 'gemma4' && model.config.expert_count > 0)
 		round_q5_0:         model.arch == 'gptneox'
-		projector:          new_projector(model.options.backend)!
+		projector:          projector
 		loras:              loras
 		control_vector:     options.control_vector
 	}
@@ -78,12 +89,22 @@ fn (mut handle ProjectorHandle) project_weight(weight &WeightMatrix, input []f32
 }
 
 fn (mut handle ProjectorHandle) project_unscaled(weight &WeightMatrix, input []f32, options ProjectionOptions) ![]f32 {
+	if plan := handle.plan {
+		if weight.name !in plan.tensors {
+			mut cpu := CpuProjector{}
+			return handle.project_on(mut cpu, weight, input, options)
+		}
+	}
+	return handle.project_on(mut handle.projector, weight, input, options)
+}
+
+fn (handle &ProjectorHandle) project_on(mut projector ProjectionDevice, weight &WeightMatrix, input []f32, options ProjectionOptions) ![]f32 {
 	if options.q8_1 != none {
-		return handle.projector.project(weight, input, options)
+		return projector.project(weight, input, options)
 	}
 	if weight.kind in [.q4_1, .q5_1] {
 		if quantized := quantize_q8_32_activations(input, true) {
-			return handle.projector.project(weight, input, q8_1: quantized)
+			return projector.project(weight, input, q8_1: quantized)
 		}
 	}
 	if (weight.kind == .q8_0 && handle.q8_activation_mode != .unrounded)
@@ -91,20 +112,20 @@ fn (mut handle ProjectorHandle) project_unscaled(weight &WeightMatrix, input []f
 		|| (weight.kind == .q5_0 && handle.round_q5_0) {
 		weight.check_input(input)!
 		if quantized := quantize_q8_0_activations(input) {
-			if handle.projector is CpuProjector {
+			if mut projector is CpuProjector {
 				return project_with_q8_0(weight, quantized)
 			}
 			$if opencl ? {
 				if weight.kind == .q8_0 && handle.q8_activation_mode == .opencl_integer {
-					if mut handle.projector is OpenClProjector {
-						return handle.projector.project_q8_0(weight, quantized)
+					if mut projector is OpenClProjector {
+						return projector.project_q8_0(weight, quantized)
 					}
 				}
 			}
-			return handle.projector.project(weight, expand_q8_activations(quantized, quant_block_size))
+			return projector.project(weight, expand_q8_activations(quantized, quant_block_size))
 		}
 	}
-	if handle.projector is CpuProjector
+	if mut projector is CpuProjector
 		&& (weight.kind.uses_compact_block() || weight.kind.is_ternary() || weight.kind.uses_iq_codebook()
 			|| weight.kind in [.q2_k, .q3_k, .iq4_nl, .iq4_xs]) {
 		weight.check_input(input)!
@@ -123,9 +144,9 @@ fn (mut handle ProjectorHandle) project_unscaled(weight &WeightMatrix, input []f
 			}
 			return project_small_k(weight, quantized)
 		}
-		return handle.projector.project(weight, input)
+		return projector.project(weight, input)
 	}
-	return handle.projector.project(weight, projection_activations(weight.kind, input))
+	return projector.project(weight, projection_activations(weight.kind, input))
 }
 
 fn (mut handle ProjectorHandle) embedding(weight &WeightMatrix, token int) ![]f32 {
@@ -176,7 +197,7 @@ pub fn parse_backend(value string) !Backend {
 	}
 }
 
-fn new_projector(backend Backend) !Projector {
+fn new_projector(backend Backend) !ProjectionDevice {
 	match backend {
 		.cpu { return CpuProjector{} }
 		.vulkan { return new_vulkan_projector() }
@@ -206,6 +227,12 @@ fn new_projector(backend Backend) !Projector {
 }
 
 struct CpuProjector {}
+
+fn (backend &CpuProjector) device_memory() !DeviceMemory {
+	return DeviceMemory{}
+}
+
+fn (mut backend CpuProjector) prepare(_ &OffloadPlan, _ []&WeightMatrix) ! {}
 
 fn (mut backend CpuProjector) project(weight &WeightMatrix, input []f32, options ProjectionOptions) ![]f32 {
 	weight.check_input(input)!

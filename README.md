@@ -171,6 +171,27 @@ flowchart TB
     backend -->|"--backend opencl"| opencl["OpenCL runtime and embedded kernels"]
 ```
 
+### Split projections between CPU and GPU
+
+For a model larger than available VRAM, start with `--n-gpu-layers auto` on a GPU build. The planner reads the GGUF tensor sizes before uploading any model weights. It keeps the largest suffix of transformer blocks that fits. For example, 24 of 40 blocks puts blocks 0–15 on CPU and 16–39 on GPU.
+
+```sh
+./llama-v --backend cuda --n-gpu-layers auto -m models/Qwen3.5-0.8B-Q4_0.gguf -c 256 -n 32 -p 'Hello'
+./llama-v --backend vulkan --n-gpu-layers 2 -m models/stories260K.gguf -p 'Once upon a time' -n 8
+```
+
+| Option | Behavior |
+| --- | --- |
+| `--n-gpu-layers 0` | Run entirely on CPU, even with `--gpu`. |
+| `--n-gpu-layers N` | Place exactly the last N blocks' projections on the selected GPU. An oversized request fails before prefill. |
+| `--n-gpu-layers auto` | Account for device buffers and headroom, retry smaller placements on allocation failure and allow zero GPU blocks. |
+| `--cpu-moe` | With layer placement, run routed experts on CPU. The router projection follows the block. |
+| `--gpu-budget-mib N` | Cap GPU weights in MiB. Device workspace and headroom also have to fit in available memory. |
+
+A positive count or `auto` selects the first compiled GPU backend when no backend is specified. Omitting `--n-gpu-layers` keeps the existing backend behavior. In V, pass `backend: .cuda, n_gpu_layers: -1` to `engine.open_model` for automatic placement. Use `cpu_moe: true` to keep routed experts in RAM.
+
+The log on stderr gives the assigned weight sizes, CPU KV and recurrent storage, estimated GPU buffers and output projection device. The output head can use the GPU when all blocks and the head fit. The CPU handles token lookup, attention scores, normalization, recurrent updates, sampling, LoRA and separate media encoders in this mode. GPU projections exchange vectors with the host during prefill and decoding. The GGUF stays mapped and decoded dense tensors stay in RAM, so CPU-assigned bytes alone understate host memory needs. [Memory accounting and hardware checks](docs/engine-parity.md#layer-offloading)
+
 ### Metal on macOS
 
 The native Metal backend uses the macOS system framework and an embedded compute shader. It has been tested on an Apple M4.

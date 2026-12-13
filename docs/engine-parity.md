@@ -138,6 +138,84 @@ are within 0.5 in both engines. IQ4_XS uses an absolute OpenCL limit of 0.9.
 LLAMA_V_TEST_OPENCL=1 v -prod -d opencl test engine/projection_test.v engine/reference_test.v
 ```
 
+## Layer offloading
+
+The optional `ModelOptions.n_gpu_layers` controls the projection backend for each
+GGUF matrix. The CLI maps `auto` to `-1`. Zero avoids GPU initialization and
+a positive integer selects exactly that many trailing transformer blocks.
+The count covers transformer blocks only. The output head, including a tied
+embedding matrix, is a separate placement decision after all blocks fit.
+This follows the suffix placement in the [pinned llama.cpp loader](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/src/llama-model.cpp#L1928-L1953).
+
+`open_model` maps the GGUF shards, validates the host budget and calculates
+projection costs from tensor shapes and storage types before decoding dense
+matrices. Each context owns a projection cache. A batch shares one. Before
+prefill, the engine reserves reusable vectors and uploads only selected
+matrices. If a device allocation fails in auto mode, it releases the partial
+cache and retries with the output head or another block on the host.
+CUDA and Vulkan compare consecutive input vectors byte for byte so projections
+that share an input can reuse the device copy.
+
+| Backend | Memory used for placement |
+| --- | --- |
+| CUDA | Driver free and total bytes from `cuMemGetInfo_v2` after context, PTX and codebook setup |
+| Vulkan | Budget less usage for VSL's host-visible coherent storage heap via `VK_EXT_memory_budget`. A Vulkan 1.1 query instance matches the selected device because pinned VSL creates a 1.0 instance. If identification or the extension is unavailable, the heap size is a ceiling. |
+| Metal | Recommended working set less the device's current allocation count in bytes |
+| OpenCL | Global memory ceiling and maximum allocation size. Core OpenCL exposes no portable free-memory counter. |
+
+The planner allows 5% headroom on CUDA and 20% on estimated budgets for
+driver allocations, alignment and temporary buffers. It counts packed GGUF
+matrix bytes, decoded F32 matrix bytes, activation and output buffers, and
+backend-specific workspace. `--gpu-budget-mib` caps weights independently.
+The log reports assigned bytes. The full GGUF stays mapped, including
+inactive experts, and decoded dense weights retain host storage. The host
+cache budget covers KV, recurrent state and rollback. Attention scores, RoPE,
+normalization, sampling and LoRA use CPU memory. Separate image and audio
+projectors run on CPU in this mode.
+
+Routed MoE blocks normally reserve all their expert matrices on the selected
+device and evaluate only the router's top-k. With `--cpu-moe` the expert
+matrices stay on the host, while the router and shared projections follow
+their block. Individual expert migration, splitting a matrix across devices
+and GPU-resident KV attention remain future work.
+
+### Reproduce the offload checks
+
+The CPU suite uses a recording projector to check dispatch, repeated decode,
+KV contents, allocation failure and cleanup. Hardware tests compare full
+logit vectors and greedy tokens against the CPU across two context lifetimes.
+The bundled five-block `stories260K` covers two blocks, all five, and a cap
+that fits two. For the optional Q4_0 test, first download
+`models/stories15M-q4_0.gguf` using the [model guide](../models/README.md#download-and-run).
+
+```sh
+LLAMA_V_TEST_CUDA=1 LLAMA_V_TEST_OFFLOAD_Q4=1 v -prod -d cuda_driver test engine/offload_test.v
+LLAMA_V_TEST_VULKAN=1 v -prod -d vulkan test engine/offload_test.v
+```
+
+On macOS, add the MoltenVK linker flags from the [build instructions](../README.md#vulkan-on-macos).
+For Windows CUDA, run the following in a Visual Studio developer PowerShell
+with V and the NVIDIA driver installed.
+
+```powershell
+$env:LLAMA_V_TEST_CUDA = "1"
+v -prod -cc msvc -d use_bundled_libgc -d cuda_driver test engine/offload_test.v
+.\llama-v.exe --backend cuda --n-gpu-layers auto -m models/stories260K.gguf -p "Once upon a time" -n 8
+```
+
+For the reported RTX 5050, repeat the last command with the original GGUF
+and prompt. Compare the plan on stderr and GPU memory in `nvidia-smi` before,
+during and after inference. Check the CPU baseline with `--n-gpu-layers 0`.
+On `stories15M-q4_0.gguf`, `--gpu-budget-mib 1 --n-gpu-layers 4` should fail
+before prefill. With `auto` and the same cap, one block fits when the device
+has sufficient free memory.
+
+Apple M4 tests passed for F32 and Q4_0 using Vulkan, Metal and OpenCL.
+Gemma 4 26B-A4B IQ1_S with `--backend metal --n-gpu-layers auto --cpu-moe
+--gpu-budget-mib 256` assigned 15/30 blocks and 243.06 MiB to Metal.
+It produced the same short answer as the CPU on the model guide's arithmetic
+prompt. NVIDIA hardware and 35B+ MoE inference still need verification.
+
 ## Batch cache edits
 
 `BatchContext` accepts half-open ranges `[start, end)` for removal, addition and
