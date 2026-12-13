@@ -11,12 +11,13 @@ struct CudaProjector {
 	kernel    voidptr
 	codebooks u64
 mut:
-	weights map[u64]u64
-	inputs  map[int]u64
-	outputs map[int]u64
+	weights  map[u64]u64
+	inputs   map[int]u64
+	outputs  map[int]u64
+	previous UploadedInput
 }
 
-fn new_cuda_projector() !Projector {
+fn new_cuda_projector() !ProjectionDevice {
 	api := load_cuda_api()!
 	mut context := voidptr(0)
 	mut ready := false
@@ -56,6 +57,37 @@ fn (api &CudaApi) allocate(bytes uint) !u64 {
 	return address
 }
 
+fn (backend &CudaProjector) detach() {
+	mut previous := voidptr(0)
+	backend.api.check(backend.api.context_pop(&previous), 'detach context') or {
+		eprintln('llama-v: ${err}')
+	}
+}
+
+fn (backend &CudaProjector) device_memory() !DeviceMemory {
+	backend.api.check(backend.api.context_push(backend.context), 'attach context')!
+	defer { backend.detach() }
+	mut available, mut total := u64(0), u64(0)
+	backend.api.check(backend.api.mem_get_info(&available, &total), 'query free device memory')!
+	return DeviceMemory{ backend: .cuda, total: total, available: available }
+}
+
+fn (mut backend CudaProjector) prepare(plan &OffloadPlan, matrices []&WeightMatrix) ! {
+	backend.api.check(backend.api.context_push(backend.context), 'attach context')!
+	defer { backend.detach() }
+	for length, _ in plan.inputs {
+		backend.api.vector_buffer(mut backend.inputs, length)!
+	}
+	for length, _ in plan.outputs {
+		backend.api.vector_buffer(mut backend.outputs, length)!
+	}
+	for matrix in matrices {
+		if matrix.name in plan.tensors {
+			backend.upload(matrix) or { return error('${matrix.name}: ${err}') }
+		}
+	}
+}
+
 fn (api &CudaApi) vector_buffer(mut buffers map[int]u64, count int) !u64 {
 	if address := buffers[count] {
 		return address
@@ -88,18 +120,17 @@ fn (mut backend CudaProjector) upload(weight &WeightMatrix) !u64 {
 fn (mut backend CudaProjector) project(weight &WeightMatrix, input []f32, options ProjectionOptions) ![]f32 {
 	weight.check_input(input)!
 	backend.api.check(backend.api.context_push(backend.context), 'attach context')!
-	defer {
-		mut previous := voidptr(0)
-		backend.api.check(backend.api.context_pop(&previous), 'detach context') or {
-			eprintln('llama-v: ${err}')
-		}
-	}
+	defer { backend.detach() }
 	matrix := backend.upload(weight)!
 	values := options.upload_vector(input)
 	x := backend.api.vector_buffer(mut backend.inputs, values.len)!
 	y := backend.api.vector_buffer(mut backend.outputs, weight.rows)!
-	backend.api.check(backend.api.copy_to_device(x, values.data, uint(values.len) * sizeof(f32)),
-		'upload input vector')!
+	bytes := unsafe { values.data.vbytes(values.len * int(sizeof(f32))) }
+	if backend.previous.needs_upload(bytes) {
+		backend.api.check(backend.api.copy_to_device(x, values.data, uint(bytes.len)),
+			'upload input vector')!
+		backend.previous.remember(bytes)
+	}
 	// Dense matrices are stored as F32. GGUF quantized matrices keep their original block layout.
 	block_bytes := u32(if weight.kind.is_quantized() {
 		weight.kind.block_bytes()

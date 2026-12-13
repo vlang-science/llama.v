@@ -170,6 +170,27 @@ flowchart TB
     backend -->|"--backend opencl"| opencl["OpenCL ランタイムと組み込みカーネル"]
 ```
 
+### CPU と GPU に射影を分散する
+
+モデルが空き VRAM に収まらない場合は、GPU 対応ビルドで `--n-gpu-layers auto` を指定します。モデルの重みを GPU に転送する前に GGUF のテンソルサイズを調べ、末尾から収まる層数を決めます。たとえば全40層で24層を指定すると、0〜15層を CPU、16〜39層を GPU が担当します。
+
+```sh
+./llama-v --backend cuda --n-gpu-layers auto -m models/Qwen3.5-0.8B-Q4_0.gguf -c 256 -n 32 -p 'Hello'
+./llama-v --backend vulkan --n-gpu-layers 2 -m models/stories260K.gguf -p 'Once upon a time' -n 8
+```
+
+| オプション | 動作 |
+| --- | --- |
+| `--n-gpu-layers 0` | `--gpu` が指定されていても CPU のみで実行します。 |
+| `--n-gpu-layers N` | 末尾 N 層の射影を GPU に配置します。指定した層数が収まらない場合はプロンプト処理前にエラーを返します。 |
+| `--n-gpu-layers auto` | GPU の作業領域と余裕分を見込み、確保に失敗すると配置を縮小して再試行します。0層になる場合もあります。 |
+| `--cpu-moe` | 層数指定と併用すると、ルーターの射影は各層の配置に従い、選ばれた Expert は CPU で実行します。 |
+| `--gpu-budget-mib N` | GPU に配置する重みの上限を MiB で指定します。別途、作業領域と余裕分も空きメモリに収めます。 |
+
+正の層数または `auto` を指定してバックエンドを省略すると、ビルドに含まれる最初の GPU バックエンドを選びます。`--n-gpu-layers` を省略した場合は従来の動作です。V API では `engine.open_model` に `backend: .cuda, n_gpu_layers: -1` を渡すと自動配置になります。`cpu_moe: true` でルーティング対象の Expert を RAM に置けます。
+
+標準エラーに重みの配置量、CPU の KV キャッシュと再帰状態、GPU 作業領域の見積もり、出力射影の配置先を表示します。出力射影は全層と合わせて収まる場合に GPU を使います。トークンの参照、Attention のスコア計算、正規化、再帰状態の更新、サンプリング、LoRA、別ファイルのメディアエンコーダーは CPU で処理します。プロンプト処理と逐次生成の両方で、GPU の射影ごとに入出力ベクトルを受け渡します。GGUF 全体のマッピングと展開済みの密行列もホストに保持するため、RAM の見積もりには CPU 担当分以外も含めてください。 [メモリの計算方法と実機テスト](docs/engine-parity.md#layer-offloading)
+
 ### macOS の Metal
 
 ネイティブ Metal バックエンドは、macOS 標準の Metal フレームワークと実行ファイルに組み込んだシェーダーを使います。Apple M4 で動作を確認しています。

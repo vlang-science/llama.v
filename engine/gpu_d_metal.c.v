@@ -112,7 +112,7 @@ fn metal_error(operation string, reason voidptr) IError {
 	return error('Metal ${operation}: ${description}')
 }
 
-fn new_metal_projector() !Projector {
+fn new_metal_projector() !ProjectionDevice {
 	pool := metal_pool()
 	defer { metal_send(pool, c'drain') }
 	device := C.MTLCreateSystemDefaultDevice()
@@ -173,6 +173,30 @@ fn new_metal_projector() !Projector {
 	eprintln('llama-v: Metal on ${metal_c_string(metal_object(device, c'name'))}')
 	ready = true
 	return backend
+}
+
+fn (backend &MetalProjector) device_memory() !DeviceMemory {
+	total := u64(metal_size(backend.device, c'recommendedMaxWorkingSetSize'))
+	used := u64(metal_size(backend.device, c'currentAllocatedSize'))
+	return DeviceMemory{
+		backend:    .metal
+		total:      total
+		available:  if used < total { total - used } else { 0 }
+		estimate:   'recommended working set less current allocations'
+		max_buffer: u64(backend.max_buffer_size)
+	}
+}
+
+fn (mut backend MetalProjector) prepare(plan &OffloadPlan, matrices []&WeightMatrix) ! {
+	pool := metal_pool()
+	defer { metal_send(pool, c'drain') }
+	backend.input.reserve(backend, max_vector_bytes(plan.inputs))!
+	backend.output.reserve(backend, max_vector_bytes(plan.outputs))!
+	for matrix in matrices {
+		if matrix.name in plan.tensors {
+			backend.upload(matrix) or { return error('${matrix.name}: ${err}') }
+		}
+	}
 }
 
 fn (backend &MetalProjector) allocate(bytes uint) !voidptr {

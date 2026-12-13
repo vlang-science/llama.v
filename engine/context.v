@@ -3,7 +3,10 @@ module engine
 @[params]
 pub struct ModelOptions {
 pub mut:
-	backend                  Backend
+	backend Backend
+	// Unset preserves the original backend. -1 fits available memory, 0 forces CPU.
+	n_gpu_layers             ?int
+	cpu_moe                  bool
 	max_model_bytes          u64 = model_byte_limit
 	max_decoded_weight_bytes u64 = f32_weight_byte_limit
 	max_gpu_weight_bytes     u64 = model_byte_limit
@@ -92,6 +95,9 @@ pub fn (mut model Model) close() ! {
 		return error('close the model contexts before closing the model')
 	}
 	if !model.closed {
+		if !isnil(model.offload) {
+			model.offload.close_pending()
+		}
 		for mut adapter in model.lora_adapters {
 			close_mappings(mut adapter.mappings)
 			adapter.weights.clear()
@@ -141,7 +147,7 @@ fn (mut model Model) new_inference_context(positions int, options ContextOptions
 			rollback_slots: options.recurrent_rollback_slots
 		)!
 	}
-	backend := model.new_projector_handle(options)!
+	backend := model.new_projector_handle(options, cache.storage_bytes())!
 	model.live_contexts++
 	return &Context{ capacity: positions, model: model, cache: cache, backend: backend, owns_backend: true }
 }

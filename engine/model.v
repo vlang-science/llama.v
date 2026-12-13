@@ -121,6 +121,7 @@ pub struct Model {
 	options             ModelOptions
 	shapes              map[string][]int
 mut:
+	offload       &OffloadLayout = unsafe { nil }
 	mappings      []ModelMapping
 	lora_budget   ModelOptions
 	lora_adapters []&LoraAdapter
@@ -338,10 +339,33 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 		&& !new_decoder {
 		return error('unsupported model architecture: ${architecture}')
 	}
-	lora_budget := source.check_weight_budget(options)!
-	layout := source.with_weight_scales()!
-	g := &layout
-	c := read_config(g, architecture)!
+	// Layer placement charges only selected projections to the device. Auxiliary
+	// models and adapters stay on the host and share the existing host budgets.
+	budget_options := if options.n_gpu_layers != none {
+		ModelOptions{ ...options, backend: .cpu }
+	} else {
+		options
+	}
+	lora_budget := source.check_weight_budget(budget_options)!
+	mut layout := source.with_weight_scales()!
+	c := read_config(&layout, architecture)!
+	if requested := options.n_gpu_layers {
+		layout.offload = new_offload_layout(source, c.layers, requested, options)!
+		layout.offload.start(requested, true)!
+	} else if options.cpu_moe {
+		return error('--cpu-moe requires --n-gpu-layers')
+	}
+	mut model := load_model_weights(&layout, architecture, new_decoder, c, options, lora_budget) or {
+		if !isnil(layout.offload) {
+			layout.offload.close_pending()
+		}
+		return err
+	}
+	model.offload = layout.offload
+	return model
+}
+
+fn load_model_weights(g &Gguf, architecture string, new_decoder bool, c Config, options ModelOptions, lora_budget ModelOptions) !Model {
 	tokenizer := new_tokenizer(g)!
 	if architecture == 'gemma4' {
 		return load_gemma4_model(g, c, tokenizer, options, lora_budget)

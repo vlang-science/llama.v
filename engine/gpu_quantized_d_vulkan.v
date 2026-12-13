@@ -5,8 +5,6 @@ import math
 import vsl.vulkan
 import vtl
 
-// Vulkan 1.0 guarantees at least this much range per storage buffer.
-const packed_buffer_limit = 128 * 1024 * 1024
 const packed_rows_per_group = 8
 const packed_shape_words = 5
 const packed_shape_bytes = packed_shape_words * int(sizeof(u32))
@@ -92,6 +90,21 @@ fn upload_packed_matrix(device &vulkan.Device, packed []u8, bytes_per_buffer int
 	return buffers
 }
 
+fn (mut backend VulkanProjector) packed_weights(weight &WeightMatrix) ![]&vulkan.GpuBuffer {
+	key := u64(voidptr(weight))
+	if buffers := backend.packed.weights[key] {
+		return buffers
+	}
+	row_bytes := weight.packed.len / weight.rows
+	if row_bytes < 1 || row_bytes > packed_buffer_limit {
+		return error('invalid packed Vulkan row size ${row_bytes}')
+	}
+	rows := math.min(packed_buffer_limit / row_bytes, weight.rows)
+	buffers := upload_packed_matrix(backend.anchor.data.data.device, weight.packed, rows * row_bytes)!
+	backend.packed.weights[key] = buffers
+	return buffers
+}
+
 fn (mut backend VulkanProjector) project_packed(weight &WeightMatrix, input &vtl.VulkanTensor[f32], q8_1 bool) ![]f32 {
 	device := backend.anchor.data.data.device
 	if isnil(backend.packed.pipeline) {
@@ -100,13 +113,8 @@ fn (mut backend VulkanProjector) project_packed(weight &WeightMatrix, input &vtl
 	block_bytes := weight.kind.block_bytes()
 	blocks_per_row := weight.cols / weight.kind.block_elements()
 	row_bytes := blocks_per_row * block_bytes
+	weights := backend.packed_weights(weight)!
 	rows_per_buffer := math.min(packed_buffer_limit / row_bytes, weight.rows)
-	key := u64(voidptr(weight))
-	weights := backend.packed.weights[key] or {
-		buffers := upload_packed_matrix(device, weight.packed, rows_per_buffer * row_bytes)!
-		backend.packed.weights[key] = buffers
-		buffers
-	}
 	pipeline := if q8_1 {
 		if isnil(backend.packed.affine_pipeline) {
 			backend.packed.affine_pipeline = create_packed_pipeline(device, unsafe {

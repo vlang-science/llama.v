@@ -38,6 +38,8 @@ const usage = 'Usage: llama-v -m MODEL.gguf [options]
       --grammar-trigger-word TEXT  Apply the grammar from this literal text
       --backend NAME    Use cpu (default), vulkan, cuda, metal, or opencl for matrix-vector products
       --gpu             Use the first compiled GPU backend in the order Vulkan, CUDA, Metal, OpenCL
+      --n-gpu-layers N  Offload projections in the last N blocks (0 = CPU, auto = fit device memory)
+      --cpu-moe         Keep routed expert weights on CPU with --n-gpu-layers
       --model-draft PATH       Draft GGUF for speculative decoding
       --spec-type MODE         draft-simple, ngram-simple, ngram-map-k, ngram-map-k4v, ngram-mod, ngram-cache, or none
       --spec-draft-n-max N     Maximum draft tokens per verification (default: 3)
@@ -129,6 +131,7 @@ fn budget_bytes(flag string, value string) !u64 {
 
 fn parse_options(args []string) !Options {
 	mut opts := Options{}
+	mut explicit_cpu := false
 	for i := 0; i < args.len; i++ {
 		arg := args[i]
 		match arg {
@@ -136,7 +139,11 @@ fn parse_options(args []string) !Options {
 				opts.help = true
 				return opts
 			}
-			'--gpu' { opts.engine.backend = .gpu }
+			'--gpu' {
+				explicit_cpu = false
+				opts.engine.backend = .gpu
+			}
+			'--cpu-moe' { opts.engine.cpu_moe = true }
 			'--auto' { opts.predict = automatic_tokens }
 			'--thinking' { opts.thinking = true }
 			'--until-answer' { opts.until_answer = true }
@@ -173,7 +180,8 @@ fn parse_options(args []string) !Options {
 			'-j', '--json-schema', '-jf', '--json-schema-file',
 			'--pooling', '--embd-normalize', '--lora', '--lora-scaled', '--control-vector',
 			'--control-vector-scaled',
-			'--backend', '--model-draft', '-md', '--spec-draft-model', '--spec-draft-n-max',
+			'--backend', '--n-gpu-layers', '--model-draft', '-md', '--spec-draft-model',
+			'--spec-draft-n-max',
 			'--spec-draft-n-min', '--spec-draft-p-min', '--draft-p-min', '--spec-type',
 			'--spec-draft-sampling', '--spec-ngram-simple-size-n', '--spec-ngram-simple-size-m',
 			'--spec-ngram-map-k-size-n', '--spec-ngram-map-k-size-m', '--spec-ngram-map-k-min-hits',
@@ -220,7 +228,13 @@ fn parse_options(args []string) !Options {
 							return error('${arg} must be positive')
 						}
 					}
-					'--backend' { opts.engine.backend = engine.parse_backend(value)! }
+					'--backend' {
+						opts.engine.backend = engine.parse_backend(value)!
+						explicit_cpu = opts.engine.backend == .cpu
+					}
+					'--n-gpu-layers' {
+						opts.engine.n_gpu_layers = parse_gpu_layers(value)!
+					}
 					'--model-draft', '-md', '--spec-draft-model' { opts.draft_model = value }
 					'--spec-draft-n-max' {
 						opts.draft_options.max_tokens = int(strconv.parse_uint(value, 10, 31)!)
@@ -349,6 +363,17 @@ fn parse_options(args []string) !Options {
 	if opts.model == '' {
 		return error('specify a model with --model')
 	}
+	if layers := opts.engine.n_gpu_layers {
+		if layers == 0 {
+			opts.engine.backend = .cpu
+		} else if explicit_cpu {
+			return error('--backend cpu requires --n-gpu-layers 0')
+		} else if opts.engine.backend == .cpu {
+			opts.engine.backend = .gpu
+		}
+	} else if opts.engine.cpu_moe {
+		return error('--cpu-moe requires --n-gpu-layers')
+	}
 	if opts.audio_stream && !opts.media.any(it.kind == .audio) {
 		return error('--audio-stream requires --audio')
 	}
@@ -374,6 +399,16 @@ fn parse_options(args []string) !Options {
 		return error('grammar triggers require a grammar or JSON Schema')
 	}
 	return opts
+}
+
+fn parse_gpu_layers(value string) !int {
+	if value == 'auto' {
+		return -1
+	}
+	if value.len == 0 || !value.is_int() || value[0] < `0` || value[0] > `9` {
+		return error('--n-gpu-layers expects a non-negative integer or auto')
+	}
+	return int(strconv.parse_uint(value, 10, 31)!)
 }
 
 fn parse_adapter_file(flag string, value string) !AdapterFile {

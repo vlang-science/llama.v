@@ -28,12 +28,13 @@ mut:
 	codebooks      voidptr
 	group_width    uint
 	max_allocation u64
+	device         voidptr
 	weights        map[u64]OpenClWeight
 	input          OpenClVectorBuffer
 	output         OpenClVectorBuffer
 }
 
-fn new_opencl_projector(require_gpu bool) !Projector {
+fn new_opencl_projector(require_gpu bool) !ProjectionDevice {
 	api := load_opencl_api()!
 	mut backend := OpenClProjector{ api: api }
 	mut ready := false
@@ -43,6 +44,7 @@ fn new_opencl_projector(require_gpu bool) !Projector {
 		}
 	}
 	platform, device, kind := api.select_device(require_gpu)!
+	backend.device = device
 	name := api.device_name(device)!
 	mut little_endian := u32(0)
 	check_opencl(api.get_device_info(device, cl_device_endian_little, sizeof(u32), &little_endian,
@@ -91,6 +93,31 @@ fn new_opencl_projector(require_gpu bool) !Projector {
 	eprintln('llama-v: OpenCL on ${name} (${label})')
 	ready = true
 	return backend
+}
+
+fn (backend &OpenClProjector) device_memory() !DeviceMemory {
+	mut total := u64(0)
+	check_opencl(backend.api.get_device_info(backend.device, cl_device_global_mem_size, sizeof(u64),
+		&total, unsafe { nil }), 'read global memory size')!
+	return DeviceMemory{
+		backend:      .opencl
+		total:        total
+		available:    total
+		estimate:     'OpenCL global memory ceiling'
+		ceiling_only: true
+		max_buffer:   backend.max_allocation
+		extra_bytes:  u64(iq_codebooks.len)
+	}
+}
+
+fn (mut backend OpenClProjector) prepare(plan &OffloadPlan, matrices []&WeightMatrix) ! {
+	backend.reserve(mut backend.input, max_vector_bytes(plan.inputs), cl_mem_read_only)!
+	backend.reserve(mut backend.output, max_vector_bytes(plan.outputs), cl_mem_write_only)!
+	for matrix in matrices {
+		if matrix.name in plan.tensors {
+			backend.upload(matrix) or { return error('${matrix.name}: ${err}') }
+		}
+	}
 }
 
 fn (api &OpenClApi) projection_program(context voidptr, device voidptr) !voidptr {

@@ -14,6 +14,7 @@ type CuCtxPop = fn (&voidptr) int
 type CuModuleLoadData = fn (&voidptr, voidptr) int
 type CuModuleGetFunction = fn (&voidptr, voidptr, &char) int
 type CuMemAlloc = fn (&u64, uint) int
+type CuMemGetInfo = fn (&u64, &u64) int
 type CuMemFree = fn (u64) int
 type CuMemcpyHtoD = fn (u64, voidptr, uint) int
 type CuMemcpyDtoH = fn (voidptr, u64, uint) int
@@ -32,6 +33,7 @@ struct CudaApi {
 	module_load         CuModuleLoadData    @[required]
 	module_get_function CuModuleGetFunction @[required]
 	mem_alloc           CuMemAlloc          @[required]
+	mem_get_info        CuMemGetInfo        @[required]
 	mem_free            CuMemFree           @[required]
 	copy_to_device      CuMemcpyHtoD        @[required]
 	copy_to_host        CuMemcpyDtoH        @[required]
@@ -78,6 +80,7 @@ fn bind_cuda_api(library voidptr) !CudaApi {
 		module_load:         CuModuleLoadData(cuda_symbol(library, 'cuModuleLoadData')!)
 		module_get_function: CuModuleGetFunction(cuda_symbol(library, 'cuModuleGetFunction')!)
 		mem_alloc:           CuMemAlloc(cuda_symbol(library, 'cuMemAlloc_v2')!)
+		mem_get_info:        CuMemGetInfo(cuda_symbol(library, 'cuMemGetInfo_v2')!)
 		mem_free:            CuMemFree(cuda_symbol(library, 'cuMemFree_v2')!)
 		copy_to_device:      CuMemcpyHtoD(cuda_symbol(library, 'cuMemcpyHtoD_v2')!)
 		copy_to_host:        CuMemcpyDtoH(cuda_symbol(library, 'cuMemcpyDtoH_v2')!)

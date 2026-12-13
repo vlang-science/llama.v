@@ -44,6 +44,7 @@ struct Gguf {
 	meta map[string]Metadata
 mut:
 	tensors map[string]TensorInfo
+	offload &OffloadLayout = unsafe { nil }
 }
 
 fn (mut r Reader) take(n u64) ![]u8 {
@@ -428,6 +429,10 @@ fn (g &Gguf) matrix(name string, rows int, cols int) !&WeightMatrix {
 	mut matrix := load_matrix(info, 0, info.size, rows, cols)!
 	matrix.name = name
 	matrix.scales = info.matrix_scales(rows, 0)
+	if !isnil(g.offload) {
+		mut layout := g.offload
+		layout.matrices << matrix
+	}
 	return matrix
 }
 
@@ -440,6 +445,10 @@ fn (g &Gguf) expert_matrices(name string, rows int, cols int, count int) ![]&Wei
 		matrix.name = name
 		matrix.expert = i
 		matrix.scales = info.matrix_scales(rows, i)
+		if !isnil(g.offload) {
+			mut layout := g.offload
+			layout.matrices << matrix
+		}
 		matrices << matrix
 	}
 	return matrices

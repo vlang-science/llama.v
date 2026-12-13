@@ -78,6 +78,8 @@ flowchart LR
 
 `llama-v` をビルドしてから、プロジェクトのルートで実行します。クイックスタートでは同梱の `stories260K` を使います。[ビルドとクイックスタート](../README-ja.md#cpu-で実行)
 
+VRAM が限られる場合は、テキストの実行例に `--backend cuda --n-gpu-layers auto` を追加します。CUDA の部分はビルド済みの別の GPU バックエンドにも変更できます。Loggenix や Gemma 4 の MoE では、さらに `--cpu-moe` を指定するとルーティング対象の Expert をホスト側に置けます。未選択の Expert も含む GGUF 全体のマッピング、展開済みの重み、キャッシュを考慮してください。分割ファイルの合計が既定の 12 GiB を超える場合は、`--model-budget-mib` を合計サイズに合わせて指定します。 [層の配置方法](../README-ja.md#cpu-と-gpu-に射影を分散する)
+
 ERNIE 4.5 0.3B Base PT Q8_0 と Pythia 14M Q3_K_M は、CPU で固定版の llama.cpp と比較しました。配布元の固定リビジョン、ライセンス、SHA-256 は比較結果から確認できます。 [テキスト推論の比較](../docs/engine-parity.md#text-decoder-comparisons)
 
 <details>

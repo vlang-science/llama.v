@@ -7,7 +7,7 @@ import json2
 import math
 import vtl
 
-fn projection_test_backend() !Projector {
+fn projection_test_backend() !ProjectionDevice {
 	// CUDA tests require an explicit opt-in so the CUDA package can also be
 	// tested on Windows runners without an NVIDIA GPU.
 	if os.getenv('LLAMA_V_TEST_CUDA') == '1' {
