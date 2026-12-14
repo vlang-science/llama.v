@@ -39,6 +39,8 @@ const usage = 'Usage: llama-v -m MODEL.gguf [options]
       --backend NAME    Use cpu (default), vulkan, cuda, metal, or opencl for matrix-vector products
       --gpu             Use the first compiled GPU backend in the order Vulkan, CUDA, Metal, OpenCL
       --n-gpu-layers N  Offload projections in the last N blocks (0 = CPU, auto = fit device memory)
+      --gpu-experts IDS  GPU expert IDs per offloaded MoE layer (e.g. 0,3,7 or auto)
+      --gpu-attention    Run causal attention with a persistent GPU KV cache
       --cpu-moe         Keep routed expert weights on CPU with --n-gpu-layers
       --model-draft PATH       Draft GGUF for speculative decoding
       --spec-type MODE         draft-simple, ngram-simple, ngram-map-k, ngram-map-k4v, ngram-mod, ngram-cache, or none
@@ -144,6 +146,7 @@ fn parse_options(args []string) !Options {
 				opts.engine.backend = .gpu
 			}
 			'--cpu-moe' { opts.engine.cpu_moe = true }
+			'--gpu-attention' { opts.engine.gpu_attention = true }
 			'--auto' { opts.predict = automatic_tokens }
 			'--thinking' { opts.thinking = true }
 			'--until-answer' { opts.until_answer = true }
@@ -180,7 +183,8 @@ fn parse_options(args []string) !Options {
 			'-j', '--json-schema', '-jf', '--json-schema-file',
 			'--pooling', '--embd-normalize', '--lora', '--lora-scaled', '--control-vector',
 			'--control-vector-scaled',
-			'--backend', '--n-gpu-layers', '--model-draft', '-md', '--spec-draft-model',
+			'--backend', '--n-gpu-layers', '--gpu-experts', '--model-draft', '-md',
+			'--spec-draft-model',
 			'--spec-draft-n-max',
 			'--spec-draft-n-min', '--spec-draft-p-min', '--draft-p-min', '--spec-type',
 			'--spec-draft-sampling', '--spec-ngram-simple-size-n', '--spec-ngram-simple-size-m',
@@ -231,6 +235,9 @@ fn parse_options(args []string) !Options {
 					'--backend' {
 						opts.engine.backend = engine.parse_backend(value)!
 						explicit_cpu = opts.engine.backend == .cpu
+					}
+					'--gpu-experts' {
+						opts.engine.gpu_experts = parse_gpu_experts(value)!
 					}
 					'--n-gpu-layers' {
 						opts.engine.n_gpu_layers = parse_gpu_layers(value)!
@@ -363,6 +370,15 @@ fn parse_options(args []string) !Options {
 	if opts.model == '' {
 		return error('specify a model with --model')
 	}
+	if opts.engine.gpu_experts != none && opts.engine.cpu_moe {
+		return error('--gpu-experts cannot be combined with --cpu-moe')
+	}
+	if opts.engine.gpu_attention || opts.engine.gpu_experts != none {
+		layers := opts.engine.n_gpu_layers or { 0 }
+		if layers == 0 {
+			return error('--gpu-experts and --gpu-attention require --n-gpu-layers auto or a positive count')
+		}
+	}
 	if layers := opts.engine.n_gpu_layers {
 		if layers == 0 {
 			opts.engine.backend = .cpu
@@ -399,6 +415,20 @@ fn parse_options(args []string) !Options {
 		return error('grammar triggers require a grammar or JSON Schema')
 	}
 	return opts
+}
+
+fn parse_gpu_experts(value string) ![]int {
+	mut ids := []int{}
+	if value == 'auto' { return ids }
+	for item in value.split(',') {
+		if item.len == 0 || !item.bytes().all(it.is_digit()) {
+			return error('--gpu-experts expects auto or comma-separated zero-based IDs')
+		}
+		id := int(strconv.parse_uint(item, 10, 31)!)
+		if id in ids || id >= 256 { return error('invalid or duplicate GPU expert ID') }
+		ids << id
+	}
+	return ids
 }
 
 fn parse_gpu_layers(value string) !int {

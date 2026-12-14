@@ -257,6 +257,25 @@ printf '%s  %s\n' '9406f99c16d68cda4f1f0552192dcc99021ea1fc6d2fd50b1dc3ccf30d04b
 
 </details>
 
+### Qwen3.5-35B-A3B
+
+**実験段階のテキスト推論です。** [配布元の Q4_K_M](https://huggingface.co/unsloth/Qwen3.5-35B-A3B-GGUF/tree/bc014a17be43adabd7066b7a86075ff935c6a4e2) は 22.02 GB です。[元モデル](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) と GGUF は Apache-2.0 表記です。全重みをマップするため、未選択の Expert も含むファイルとホスト側の作業領域を見込んでください。ディスクの空きとシステム RAM にも余裕が必要です。
+
+```bash
+revision=bc014a17be43adabd7066b7a86075ff935c6a4e2
+file=Qwen3.5-35B-A3B-Q4_K_M.gguf
+curl -fL "https://huggingface.co/unsloth/Qwen3.5-35B-A3B-GGUF/resolve/$revision/$file" \
+  -o "models/$file" &&
+printf '%s  %s\n' '3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494375' "models/$file" |
+  shasum -a 256 -c - &&
+./llama-v -m "models/$file" --backend cuda --n-gpu-layers auto \
+  --gpu-experts auto --gpu-attention --gpu-budget-mib 6144 \
+  --model-budget-mib 22000 --cache-budget-mib 256 -c 2048 -n 32 --temp 0 \
+  -p $'<|im_start|>user\n2+2=?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n'
+```
+
+8 GiB GPU 向けに、重みを最大 6 GiB に制限した例です。空き容量に応じて配置数が下がります。各層のルーターが選んだ 8 個のうち、GPU に配置しなかった Expert は CPU で実行します。公開版の形状で配置を検証し、小型モデルで数値を比較しました。35B の全重みを使った RTX 5050 での生成は未検証です。[検証内容](../docs/engine-parity.md#expert-placement-and-device-attention)
+
 ### Gemma 4 26B-A4B Instruct MoE
 
 テキスト推論用の IQ1_S GGUF は 8.29 GB です。この例では温度を0にして実行します。

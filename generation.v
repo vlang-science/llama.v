@@ -71,7 +71,7 @@ fn (output &AnswerOutput) tail() string {
 }
 
 fn prepare_prompt(prompt string, architecture string, thinking bool) !string {
-	if architecture !in ['qwen3', 'qwen3moe', 'qwen35'] {
+	if architecture !in ['qwen3', 'qwen3moe', 'qwen35', 'qwen35moe'] {
 		if thinking {
 			return error('--thinking and --until-answer require a Qwen3-family model')
 		}

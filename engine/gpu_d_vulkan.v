@@ -5,14 +5,20 @@ import vsl.vulkan
 import vtl
 import vtl.storage
 
+const vulkan_attention = $embed_file('../shaders/attention.spv')
+
 struct VulkanProjector {
 	anchor &vtl.VulkanTensor[f32] = unsafe { nil }
 mut:
-	weights  map[u64]&vtl.VulkanTensor[f32]
-	packed   VulkanPackedProjection
-	inputs   map[int]&vtl.VulkanTensor[f32]
-	outputs  map[int]&vtl.VulkanTensor[f32]
-	previous UploadedInput
+	weights            map[u64]&vtl.VulkanTensor[f32]
+	packed             VulkanPackedProjection
+	inputs             map[int]&vtl.VulkanTensor[f32]
+	outputs            map[int]&vtl.VulkanTensor[f32]
+	previous           UploadedInput
+	gpu_kv             map[string]&vulkan.GpuBuffer
+	attention_pipeline &vulkan.ComputePipeline = unsafe { nil }
+	attention_x        &vulkan.GpuBuffer       = unsafe { nil }
+	attention_y        &vulkan.GpuBuffer       = unsafe { nil }
 }
 
 fn new_vulkan_projector() !ProjectionDevice {
@@ -67,6 +73,15 @@ fn (backend &VulkanProjector) device_memory() !DeviceMemory {
 }
 
 fn (mut backend VulkanProjector) prepare(plan &OffloadPlan, matrices []&WeightMatrix) ! {
+	if plan.attention.buffers.len > 0 {
+		device := backend.anchor.data.data.device
+		backend.attention_pipeline = create_packed_pipeline(device, unsafe { vulkan_attention.data().vbytes(vulkan_attention.len) })!
+		backend.attention_x = device.buffer(vulkan.DeviceSize(plan.attention.input_size * sizeof(f32)))!
+		backend.attention_y = device.buffer(vulkan.DeviceSize(plan.attention.output_size * sizeof(f32)))!
+		for name, words in plan.attention.buffers {
+			backend.gpu_kv[name] = device.buffer(vulkan.DeviceSize(words * sizeof(f32)))!
+		}
+	}
 	for length, _ in plan.inputs {
 		backend.input_buffer(length)!
 	}
@@ -77,7 +92,7 @@ fn (mut backend VulkanProjector) prepare(plan &OffloadPlan, matrices []&WeightMa
 		backend.packed.init(backend.anchor.data.data.device)!
 	}
 	for matrix in matrices {
-		if matrix.name !in plan.tensors {
+		if !plan.uses_gpu(matrix) {
 			continue
 		}
 		if matrix.kind.is_quantized() {
@@ -136,7 +151,29 @@ fn (mut backend VulkanProjector) output_buffer(rows int) !&vtl.VulkanTensor[f32]
 	return buffer
 }
 
+fn (mut backend VulkanProjector) run_attention(call &AttentionCall) ![]f32 {
+	kv := backend.gpu_kv[call.name] or { return error('missing Vulkan KV buffer') }
+	if call.restore.len > 0 {
+		kv.load(unsafe { call.restore.data.vbytes(call.restore.len * int(sizeof(f32))) })!
+	}
+	backend.attention_x.load(unsafe { call.input.data.vbytes(call.input.len * int(sizeof(f32))) })!
+	pipeline := backend.attention_pipeline
+	pipeline.update_buffer(0, kv)!
+	pipeline.update_buffer(1, backend.attention_x)!
+	pipeline.update_buffer(2, backend.attention_y)!
+	// VSL converts its global size to dispatch counts in units of workgroup_size_x.
+	vulkan.dispatch_sync(backend.anchor.data.data.device, pipeline, u32(call.heads) * vulkan.workgroup_size_x, 1, 1)!
+	mut output := []f32{len: call.output_size}
+	mut bytes := unsafe { output.data.vbytes(output.len * int(sizeof(f32))) }
+	backend.attention_y.store(mut bytes)!
+	return output
+}
+
 fn (mut backend VulkanProjector) close() {
+	if !isnil(backend.attention_pipeline) { backend.attention_pipeline.release() }
+	if !isnil(backend.attention_x) { backend.attention_x.release() }
+	if !isnil(backend.attention_y) { backend.attention_y.release() }
+	for _, kv in backend.gpu_kv { kv.release() }
 	backend.packed.close()
 	for _, value in backend.weights {
 		value.release()

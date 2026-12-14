@@ -109,3 +109,25 @@ fn test_answer_output_resumes_streaming_after_a_shared_prefix() {
 	assert actual == 'one two three four\none two three five\n'
 	assert output.tail() == ''
 }
+
+fn test_gpu_attention_and_expert_options() ! {
+	explicit := parse_options(['-m', 'm', '--gpu-attention', '--n-gpu-layers', '3', '--gpu-experts',
+		'1,3'])!
+	assert explicit.engine.gpu_attention
+	assert explicit.engine.gpu_experts? == [1, 3]
+	auto := parse_options(['-m', 'm', '--n-gpu-layers', 'auto', '--gpu-experts', 'auto'])!
+	assert auto.engine.gpu_experts?.len == 0
+	assert prepare_prompt('hello', 'qwen35moe', true)!.contains('<think>')
+	for item in ['1,1', '-1', '0,', '256', '1a', '', ',3'] {
+		parse_options(['-m', 'm', '--n-gpu-layers', 'auto', '--gpu-experts', item]) or { continue }
+		assert false, 'accepted invalid expert list'
+	}
+	for flags in [['--gpu-attention'], ['--gpu-experts', '1'],
+		['--n-gpu-layers', '0', '--gpu-attention'],
+		['--n-gpu-layers', '1', '--gpu-experts', 'auto', '--cpu-moe']] {
+		mut args := ['-m', 'm']
+		args << flags
+		parse_options(args) or { continue }
+		assert false, 'accepted conflicting placement options'
+	}
+}

@@ -15,8 +15,10 @@ struct DenseFfn {
 }
 
 struct MoeFfn {
-	router  &WeightMatrix = unsafe { nil }
-	experts []DenseFfn
+	shared      DenseFfn
+	shared_gate []f32
+	router      &WeightMatrix = unsafe { nil }
+	experts     []DenseFfn
 }
 
 fn load_feed_forward(g &Gguf, prefix string, c Config) !FeedForward {
@@ -30,6 +32,18 @@ fn load_feed_forward(g &Gguf, prefix string, c Config) !FeedForward {
 	mut experts := []DenseFfn{cap: c.expert_count}
 	for i in 0 .. c.expert_count {
 		experts << DenseFfn{ gate: gate[i], down: down[i], up: up[i] }
+	}
+	if c.shared_hidden > 0 {
+		return MoeFfn{
+			router:      router
+			experts:     experts
+			shared_gate: g.vector(prefix + 'ffn_gate_inp_shexp.weight', c.dim)!
+			shared:      DenseFfn{
+				gate: g.matrix(prefix + 'ffn_gate_shexp.weight', c.shared_hidden, c.dim)!
+				up:   g.matrix(prefix + 'ffn_up_shexp.weight', c.shared_hidden, c.dim)!
+				down: g.matrix(prefix + 'ffn_down_shexp.weight', c.dim, c.shared_hidden)!
+			}
+		}
 	}
 	return MoeFfn{ router: router, experts: experts }
 }
@@ -118,7 +132,13 @@ fn route_experts(logits []f32, count int) ![]ExpertRoute {
 
 fn (ffn &MoeFfn) project(input []f32, c Config, mut backend Projector) ![]f32 {
 	logits := backend.project(ffn.router, input)!
-	return ffn.project_experts(input, logits, c, mut backend)
+	mut output := ffn.project_experts(input, logits, c, mut backend)!
+	if ffn.shared_gate.len > 0 {
+		gate := sigmoid(float32.dot_unitary(input, ffn.shared_gate))
+		shared := ffn.shared.project(input, mut backend)!
+		float32.axpy_unitary(gate, shared, mut output)
+	}
+	return output
 }
 
 fn (ffn &MoeFfn) project_experts(input []f32, logits []f32, c Config, mut backend Projector) ![]f32 {

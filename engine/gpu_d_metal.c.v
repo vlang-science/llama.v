@@ -55,13 +55,18 @@ struct MetalProjector {
 	device          voidptr
 	queue           voidptr
 	pipeline        voidptr
+	library         voidptr
 	simd_width      uint
 	max_buffer_size uint
 mut:
-	weights   map[u64]MetalWeight
-	input     MetalVectorBuffer
-	output    MetalVectorBuffer
-	codebooks voidptr
+	gpu_kv             map[string]voidptr
+	attention_pipeline voidptr
+	attention_x        voidptr
+	attention_y        voidptr
+	weights            map[u64]MetalWeight
+	input              MetalVectorBuffer
+	output             MetalVectorBuffer
+	codebooks          voidptr
 }
 
 struct MetalVectorBuffer {
@@ -125,7 +130,7 @@ fn new_metal_projector() !ProjectionDevice {
 			metal_send(device, c'release')
 		}
 	}
-	source := metal_shader.to_string().replace('#include "gguf_matvec.h"', metal_gguf_matvec.to_string())
+	source := include_attention(metal_shader.to_string().replace('#include "gguf_matvec.h"', metal_gguf_matvec.to_string()))
 	new_library := unsafe { MetalNewLibrary(voidptr(C.objc_msgSend)) }
 	mut reason := voidptr(0)
 	library := new_library(device, C.sel_registerName(c'newLibraryWithSource:options:error:'),
@@ -133,7 +138,7 @@ fn new_metal_projector() !ProjectionDevice {
 	if isnil(library) {
 		return metal_error('compile projection shader', reason)
 	}
-	defer { metal_send(library, c'release') }
+	defer { if !ready { metal_send(library, c'release') } }
 	new_function := unsafe { MetalObjectWithArgument(voidptr(C.objc_msgSend)) }
 	function := new_function(library, C.sel_registerName(c'newFunctionWithName:'),
 		metal_string('llama_v_matvec'))
@@ -162,6 +167,7 @@ fn new_metal_projector() !ProjectionDevice {
 		device:          device
 		queue:           queue
 		pipeline:        pipeline
+		library:         library
 		simd_width:      width
 		max_buffer_size: metal_size(device, c'maxBufferLength')
 	}
@@ -190,10 +196,27 @@ fn (backend &MetalProjector) device_memory() !DeviceMemory {
 fn (mut backend MetalProjector) prepare(plan &OffloadPlan, matrices []&WeightMatrix) ! {
 	pool := metal_pool()
 	defer { metal_send(pool, c'drain') }
+	if plan.attention.buffers.len > 0 {
+		new_function := unsafe { MetalObjectWithArgument(voidptr(C.objc_msgSend)) }
+		function := new_function(backend.library, C.sel_registerName(c'newFunctionWithName:'), metal_string('llamav_attention'))
+		if isnil(function) { return error('Metal attention kernel missing') }
+		defer { metal_send(function, c'release') }
+		new_pipeline := unsafe { MetalObjectWithError(voidptr(C.objc_msgSend)) }
+		mut reason := voidptr(0)
+		backend.attention_pipeline = new_pipeline(backend.device, C.sel_registerName(c'newComputePipelineStateWithFunction:error:'), function, &reason)
+		if isnil(backend.attention_pipeline) {
+			return metal_error('create attention pipeline', reason)
+		}
+		backend.attention_x = backend.allocate(uint(plan.attention.input_size) * sizeof(f32))!
+		backend.attention_y = backend.allocate(uint(plan.attention.output_size) * sizeof(f32))!
+		for name, words in plan.attention.buffers {
+			backend.gpu_kv[name] = backend.allocate(uint(words) * sizeof(f32))!
+		}
+	}
 	backend.input.reserve(backend, max_vector_bytes(plan.inputs))!
 	backend.output.reserve(backend, max_vector_bytes(plan.outputs))!
 	for matrix in matrices {
-		if matrix.name in plan.tensors {
+		if plan.uses_gpu(matrix) {
 			backend.upload(matrix) or { return error('${matrix.name}: ${err}') }
 		}
 	}
@@ -250,6 +273,21 @@ fn (mut backend MetalProjector) project(weight &WeightMatrix, input []f32, optio
 	y := backend.output.reserve(backend, output_bytes)!
 	unsafe { C.memcpy(metal_object(x, c'contents'), values.data, input_bytes) }
 
+	shape := MetalProjection{
+		rows:        u32(weight.rows)
+		cols:        u32(weight.cols)
+		block_bytes: u32(weight.kind.block_bytes())
+		block_items: u32(weight.kind.block_elements())
+		kind:        if weight.kind.is_quantized() { weight.kind } else { .fp32 }
+		q8_1:        u32(values.len != input.len)
+	}
+	backend.dispatch_metal(backend.pipeline, matrix, x, y, uint(weight.rows), backend.simd_width, &shape)!
+	output := []f32{len: weight.rows}
+	unsafe { C.memcpy(output.data, metal_object(y, c'contents'), output_bytes) }
+	return output
+}
+
+fn (backend &MetalProjector) dispatch_metal(pipeline voidptr, matrix voidptr, x voidptr, y voidptr, groups uint, width uint, shape &MetalProjection) ! {
 	command := metal_object(backend.queue, c'commandBuffer')
 	if isnil(command) {
 		return error('Metal could not create a command buffer')
@@ -259,26 +297,19 @@ fn (mut backend MetalProjector) project(weight &WeightMatrix, input []f32, optio
 		return error('Metal could not create a compute encoder')
 	}
 	set_pipeline := unsafe { MetalSendObject(voidptr(C.objc_msgSend)) }
-	set_pipeline(encoder, C.sel_registerName(c'setComputePipelineState:'), backend.pipeline)
+	set_pipeline(encoder, C.sel_registerName(c'setComputePipelineState:'), pipeline)
 	set_resource := unsafe { MetalSetResource(voidptr(C.objc_msgSend)) }
 	set_buffer := C.sel_registerName(c'setBuffer:offset:atIndex:')
 	set_resource(encoder, set_buffer, matrix, 0, 0)
 	set_resource(encoder, set_buffer, x, 0, 1)
 	set_resource(encoder, set_buffer, y, 0, 2)
-	shape := MetalProjection{
-		rows:        u32(weight.rows)
-		cols:        u32(weight.cols)
-		block_bytes: u32(weight.kind.block_bytes())
-		block_items: u32(weight.kind.block_elements())
-		kind:        if weight.kind.is_quantized() { weight.kind } else { .fp32 }
-		q8_1:        u32(values.len != input.len)
+	if !isnil(shape) {
+		set_resource(encoder, C.sel_registerName(c'setBytes:length:atIndex:'), shape, sizeof(MetalProjection), 3)
+		set_resource(encoder, set_buffer, backend.codebooks, 0, 4)
 	}
-	set_resource(encoder, C.sel_registerName(c'setBytes:length:atIndex:'), &shape,
-		sizeof(MetalProjection), 3)
-	set_resource(encoder, set_buffer, backend.codebooks, 0, 4)
 	dispatch := unsafe { MetalDispatch(voidptr(C.objc_msgSend)) }
 	dispatch(encoder, C.sel_registerName(c'dispatchThreadgroups:threadsPerThreadgroup:'),
-		MetalSize{ width: uint(weight.rows) }, MetalSize{ width: backend.simd_width })
+		MetalSize{ width: groups }, MetalSize{ width: width })
 	metal_send(encoder, c'endEncoding')
 	metal_send(command, c'commit')
 	metal_send(command, c'waitUntilCompleted')
@@ -286,12 +317,28 @@ fn (mut backend MetalProjector) project(weight &WeightMatrix, input []f32, optio
 	if metal_size(command, c'status') != 4 {
 		return metal_error('run projection', metal_object(command, c'error'))
 	}
-	output := []f32{len: weight.rows}
-	unsafe { C.memcpy(output.data, metal_object(y, c'contents'), output_bytes) }
+}
+
+fn (mut backend MetalProjector) run_attention(call &AttentionCall) ![]f32 {
+	pool := metal_pool()
+	defer { metal_send(pool, c'drain') }
+	kv := backend.gpu_kv[call.name] or { return error('missing Metal KV buffer') }
+	if call.restore.len > 0 {
+		unsafe { C.memcpy(metal_object(kv, c'contents'), call.restore.data, uint(call.restore.len) * sizeof(f32)) }
+	}
+	unsafe { C.memcpy(metal_object(backend.attention_x, c'contents'), call.input.data, uint(call.input.len) * sizeof(f32)) }
+	backend.dispatch_metal(backend.attention_pipeline, kv, backend.attention_x, backend.attention_y, uint(call.heads), attention_lanes, unsafe { nil })!
+	output := []f32{len: call.output_size}
+	unsafe { C.memcpy(output.data, metal_object(backend.attention_y, c'contents'), uint(output.len) * sizeof(f32)) }
 	return output
 }
 
 fn (mut backend MetalProjector) close() {
+	for _, kv in backend.gpu_kv { metal_send(kv, c'release') }
+	metal_send(backend.attention_x, c'release')
+	metal_send(backend.attention_y, c'release')
+	metal_send(backend.attention_pipeline, c'release')
+	metal_send(backend.library, c'release')
 	for _, weight in backend.weights {
 		metal_send(weight.buffer, c'release')
 	}

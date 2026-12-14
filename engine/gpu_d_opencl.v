@@ -21,17 +21,21 @@ mut:
 struct OpenClProjector {
 	api OpenClApi @[required]
 mut:
-	context        voidptr
-	queue          voidptr
-	kernel         voidptr
-	q8_kernel      voidptr
-	codebooks      voidptr
-	group_width    uint
-	max_allocation u64
-	device         voidptr
-	weights        map[u64]OpenClWeight
-	input          OpenClVectorBuffer
-	output         OpenClVectorBuffer
+	context          voidptr
+	queue            voidptr
+	kernel           voidptr
+	q8_kernel        voidptr
+	gpu_kv           map[string]voidptr
+	attention_kernel voidptr
+	attention_x      voidptr
+	attention_y      voidptr
+	codebooks        voidptr
+	group_width      uint
+	max_allocation   u64
+	device           voidptr
+	weights          map[u64]OpenClWeight
+	input            OpenClVectorBuffer
+	output           OpenClVectorBuffer
 }
 
 fn new_opencl_projector(require_gpu bool) !ProjectionDevice {
@@ -68,6 +72,7 @@ fn new_opencl_projector(require_gpu bool) !ProjectionDevice {
 	defer { api.release_program(program) }
 	backend.kernel = api.projection_kernel(program, c'llama_v_matvec')!
 	backend.q8_kernel = api.projection_kernel(program, c'llama_v_q8_matvec')!
+	backend.attention_kernel = api.projection_kernel(program, c'llamav_attention')!
 	backend.codebooks = backend.allocate(uint(iq_codebooks.len), cl_mem_read_only | cl_mem_copy_host_ptr,
 		iq_codebook_data)!
 	check_opencl(api.set_kernel_arg(backend.kernel, 4, sizeof(voidptr), &backend.codebooks),
@@ -111,17 +116,29 @@ fn (backend &OpenClProjector) device_memory() !DeviceMemory {
 }
 
 fn (mut backend OpenClProjector) prepare(plan &OffloadPlan, matrices []&WeightMatrix) ! {
+	if plan.attention.buffers.len > 0 {
+		mut limit := uint(0)
+		check_opencl(backend.api.get_kernel_group_info(backend.attention_kernel, backend.device, cl_kernel_work_group_size, sizeof(uint), &limit, unsafe { nil }), 'read attention group limit')!
+		if limit < attention_lanes {
+			return error('OpenCL attention requires 64 threads per group')
+		}
+		backend.attention_x = backend.allocate(uint(plan.attention.input_size) * sizeof(f32), cl_mem_read_only, unsafe { nil })!
+		backend.attention_y = backend.allocate(uint(plan.attention.output_size) * sizeof(f32), cl_mem_write_only, unsafe { nil })!
+		for name, words in plan.attention.buffers {
+			backend.gpu_kv[name] = backend.allocate(uint(words) * sizeof(f32), cl_mem_read_write, unsafe { nil })!
+		}
+	}
 	backend.reserve(mut backend.input, max_vector_bytes(plan.inputs), cl_mem_read_only)!
 	backend.reserve(mut backend.output, max_vector_bytes(plan.outputs), cl_mem_write_only)!
 	for matrix in matrices {
-		if matrix.name in plan.tensors {
+		if plan.uses_gpu(matrix) {
 			backend.upload(matrix) or { return error('${matrix.name}: ${err}') }
 		}
 	}
 }
 
 fn (api &OpenClApi) projection_program(context voidptr, device voidptr) !voidptr {
-	source := opencl_shader.to_string().replace('#include "gguf_matvec.h"', opencl_gguf_matvec.to_string())
+	source := include_attention(opencl_shader.to_string().replace('#include "gguf_matvec.h"', opencl_gguf_matvec.to_string()))
 	length := uint(source.len)
 	pointer := &char(source.str)
 	mut status := i32(0)
@@ -230,6 +247,25 @@ fn (mut backend OpenClProjector) dispatch(kernel voidptr, weight &WeightMatrix, 
 	return output
 }
 
+fn (mut backend OpenClProjector) run_attention(call &AttentionCall) ![]f32 {
+	api := backend.api
+	kv := backend.gpu_kv[call.name] or { return error('missing OpenCL KV buffer') }
+	if call.restore.len > 0 {
+		check_opencl(api.write_buffer(backend.queue, kv, cl_blocking, 0, uint(call.restore.len) * sizeof(f32), call.restore.data, 0, unsafe { nil }, unsafe { nil }), 'restore KV')!
+	}
+	x, y := backend.attention_x, backend.attention_y
+	check_opencl(api.write_buffer(backend.queue, x, cl_blocking, 0, uint(call.input.len) * sizeof(f32), call.input.data, 0, unsafe { nil }, unsafe { nil }), 'upload QKV')!
+	for i, buffer in [&kv, &x, &y] {
+		check_opencl(api.set_kernel_arg(backend.attention_kernel, u32(i), sizeof(voidptr), buffer), 'bind attention buffer')!
+	}
+	group := uint(attention_lanes)
+	global := uint(call.heads) * group
+	check_opencl(api.enqueue_kernel(backend.queue, backend.attention_kernel, 1, unsafe { nil }, &global, &group, 0, unsafe { nil }, unsafe { nil }), 'dispatch attention')!
+	mut output := []f32{len: call.output_size}
+	check_opencl(api.read_buffer(backend.queue, y, cl_blocking, 0, uint(output.len) * sizeof(f32), output.data, 0, unsafe { nil }, unsafe { nil }), 'download attention')!
+	return output
+}
+
 fn (mut backend OpenClProjector) close() {
 	if !isnil(backend.queue) {
 		backend.api.finish(backend.queue)
@@ -237,12 +273,14 @@ fn (mut backend OpenClProjector) close() {
 	for _, cached in backend.weights {
 		backend.api.release_buffer(cached.buffer)
 	}
-	for buffer in [backend.input.buffer, backend.output.buffer, backend.codebooks] {
+	for _, kv in backend.gpu_kv { backend.api.release_buffer(kv) }
+	for buffer in [backend.input.buffer, backend.output.buffer, backend.codebooks, backend.attention_x,
+		backend.attention_y] {
 		if !isnil(buffer) {
 			backend.api.release_buffer(buffer)
 		}
 	}
-	for kernel in [backend.kernel, backend.q8_kernel] {
+	for kernel in [backend.kernel, backend.q8_kernel, backend.attention_kernel] {
 		if !isnil(kernel) {
 			backend.api.release_kernel(kernel)
 		}

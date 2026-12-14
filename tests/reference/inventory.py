@@ -84,6 +84,8 @@ MODEL_EVIDENCE = {
     "qwen3": "[Qwen3-0.6B and DeepSeek distill smoke tests](engine-parity.md)",
     "qwen3moe": "[Loggenix MoE Q8_0](../tests/reference/moe.json), "
                 "[TQ1_0](../tests/reference/moe-tq1-0.json), [TQ2_0](../tests/reference/moe-tq2-0.json)",
+    "qwen35moe": "[Synthetic F32 text decoder replay](../tests/reference/text-models/qwen35moe.json), "
+                 "[35B-A3B placement test](engine-parity.md#expert-placement-and-device-attention)",
     "qwen35": "[Qwen3.5-0.8B Q4_0](../tests/reference/qwen35.json)",
     "qwen3vl": "[Qwen3-VL-2B images](../tests/reference/qwen3vl-vision.json), "
                "[Qwen3-ASR-0.6B WAV transcription](../tests/reference/audio.json), "

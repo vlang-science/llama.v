@@ -8,7 +8,7 @@ while the shipped engine uses V, VTL/VSL and the platform GPU drivers.
 | Area | Current coverage |
 | --- | --- |
 | Model loading | Little-endian GGUF v2/v3 with 64-bit tensor offsets, sharded files, and storage layouts for all 36 pinned GGML tensor types. Tests check missing shards, metadata mismatches, duplicate names, range errors and offsets above 4 GiB. Mapped files, decoded weights, GPU weights and caches have configurable byte budgets. |
-| Model architectures | Llama, Qwen2, Qwen3, Qwen3 MoE, Qwen3.5 text, Qwen3-VL with DeepStack, Qwen3-ASR, Gemma, Gemma 2 and Gemma 3 text, dense Gemma 4 text with E2B image, audio and video input, Gemma 4 26B-A4B MoE text, EmbeddingGemma 300M text, EmbeddingGemma 2 text, images, audio clips and video, TinyGemma3 vision, GPT-2, Phi-3 Mini 4K and 128K, BitNet, dense causal LFM2, and the [22 additional text decoder layouts](#text-decoder-comparisons). |
+| Model architectures | Llama, Qwen2, Qwen3, Qwen3 MoE, Qwen3.5 dense and MoE text, Qwen3-VL with DeepStack, Qwen3-ASR, Gemma, Gemma 2 and Gemma 3 text, dense Gemma 4 text with E2B image, audio and video input, Gemma 4 26B-A4B MoE text, EmbeddingGemma 300M text, EmbeddingGemma 2 text, images, audio clips and video, TinyGemma3 vision, GPT-2, Phi-3 Mini 4K and 128K, BitNet, dense causal LFM2, and the [22 additional text decoder layouts](#text-decoder-comparisons). |
 | Weights | F32, F16, BF16, F8_E4M3, Q1_0, Q2_0, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, TQ1_0, TQ2_0, MXFP4, and NVFP4. F16, BF16, and F8_E4M3 use F32 projection storage. Q4_1 and Q5_1 round activations to Q8_1. K-quant, IQ1, IQ2, IQ3, IQ4_XS, TQ1_0, and TQ2_0 projections round activations to Q8_K. IQ4_NL, Q1_0, Q2_0, MXFP4, and NVFP4 use Q8_0 rounding. The CPU uses integer inner products for Q4_1, Q5_1, Q2_K, Q3_K, IQ1, IQ2, IQ3, both IQ4 formats, Q1_0, Q2_0, TQ1_0, TQ2_0, MXFP4, and NVFP4. |
 | Tokenization | SentencePiece-style Llama and byte-level BPE, including Llama 3, Gemma 4 and GPT-2. End-of-generation IDs match the recorded model fixtures. |
 | Inference state | V contexts keep an F32 KV cache and recurrent state for Qwen3.5 and LFM2. Gemma 2, Gemma 3 and Gemma 4 local layers mask cached tokens outside the sliding window. Gemma 4 layers can share KV storage and use different row widths. Batch contexts track cache rows and positions per sequence. |
@@ -85,8 +85,8 @@ it with the CPU reference. [Pinned backend list](https://github.com/ggml-org/lla
 | BLAS, CANN, ET, HIP, HRX, MUSA, OpenVINO, RPC, SYCL, VirtGPU, WebGPU, Hexagon, zDNN, ZenDNN | Pending | Pending |
 
 Metal runs the supported F32 and packed GGUF matrix-vector products. F16 and
-BF16 weights are expanded on the host and uploaded as F32. Attention, recurrent
-state, normalization and sampling remain on CPU. On Apple M4, the Metal path
+BF16 weights are expanded on the host and uploaded as F32. By default, attention, recurrent
+state, normalization and sampling run on CPU. On Apple M4, the Metal path
 matched the greedy token IDs in all five pinned fixtures. The maximum absolute
 logit differences for the quantized models are rounded below. The F32
 stories260K fixture passed its existing per-score tolerance.
@@ -107,8 +107,8 @@ LLAMA_V_TEST_METAL=1 LLAMA_V_EXTENDED_PARITY=1 LLAMA_V_LLAMA32_PARITY=1 LLAMA_V_
 OpenCL keeps the supported dense and packed GGUF matrices on the selected
 device. Gemma 3 uses Q8_0 integer inner products with the same block accumulation
 order as the V CPU path. Qwen3-VL and Qwen3-ASR use reconstructed Q8_0 activations
-for GPU projections. Attention, normalization, recurrent state and sampling
-run on the host. Remaining GGML OpenCL operations and device-specific kernels
+for GPU projections. By default, attention, normalization, recurrent state and
+sampling run on the host. Remaining GGML OpenCL operations and device-specific kernels
 still need to be ported.
 
 The Apple M4 driver exposes OpenCL C 1.2. The tests compare against the pinned
@@ -169,15 +169,55 @@ matrix bytes, decoded F32 matrix bytes, activation and output buffers, and
 backend-specific workspace. `--gpu-budget-mib` caps weights independently.
 The log reports assigned bytes. The full GGUF stays mapped, including
 inactive experts, and decoded dense weights retain host storage. The host
-cache budget covers KV, recurrent state and rollback. Attention scores, RoPE,
+cache budget covers KV, recurrent state and rollback. RoPE,
 normalization, sampling and LoRA use CPU memory. Separate image and audio
 projectors run on CPU in this mode.
 
 Routed MoE blocks normally reserve all their expert matrices on the selected
 device and evaluate only the router's top-k. With `--cpu-moe` the expert
 matrices stay on the host, while the router and shared projections follow
-their block. Individual expert migration, splitting a matrix across devices
-and GPU-resident KV attention remain future work.
+their block. Dynamic expert migration and splitting an individual matrix
+across devices remain future work.
+
+### Expert placement and device attention
+
+`--gpu-experts 1,3` keeps every gate, up and down matrix of routed experts
+1 and 3 in each GPU block. The same rule handles fused gate/up weights.
+`--gpu-experts auto` reserves non-expert projections, the output head when
+possible, the requested context's device KV buffers and workspace. A binary
+search finds the largest equal number of resident IDs per block, starting at
+zero. The IDs are static. Top-k routing still uses every router logit. A
+failed automatic allocation releases the device cache and reduces the expert
+count before reducing layers. Vulkan also observes a conservative allocation
+count limit because VSL allocates one storage buffer per matrix or shard.
+
+`--gpu-attention` supports one causal sequence with head widths up to 512.
+The [shared kernel](../shaders/attention.h) runs one group per query head,
+appends the new post-RoPE K/V row and uses online softmax for grouped-query
+attention, sliding windows, softcapping and ALiBi. The host sends Q and the new
+row and reads the result. The F32 history stays on the device. A host mirror
+supports snapshots. Restoring a state repopulates the prefix on the next
+decode. Edited caches and non-causal spans use host attention. Multi-sequence
+batches must omit this option. Gated DeltaNet recurrent updates remain on CPU.
+
+| Check | Result |
+| --- | --- |
+| [Synthetic Qwen3.5 MoE replay](../tests/reference/text-models/qwen35moe.json) | Three DeltaNet layers, one full-attention layer and top-2 of four routed experts plus a sigmoid-gated shared expert. Five greedy IDs and sampled logits checked against pinned llama.cpp. |
+| Apple M4 Vulkan, Metal and OpenCL | Full F32 logits, state restore, Q4_0 decode, and nonzero 16-query/2-KV head tests with width 256 passed. |
+| Loggenix Q8_0 on Vulkan | IDs 1, 3 and 7 resident per block. Ten greedy tokens matched CPU. |
+| Gemma 4 26B-A4B IQ1_S on Metal | 1,024 MiB weight cap, 30 attention layers, one resident expert of 128 per block. Same short arithmetic answer as CPU. |
+| [35B-A3B Q4_K_M](../models/README.md#qwen35-35b-a3b) | The 733 tensor shapes were exercised with a sparse, zero-filled model on Metal. The CUDA placement test uses a simulated 8 GiB device with 7 GiB free. Full-weight 35B generation and NVIDIA hardware remain unverified. |
+
+With a 6 GiB weight cap and 2,048 positions, the simulated CUDA plan places
+40 blocks, 58 of 256 routed IDs per block, 6,110.59 MiB of weights and 80 MiB
+of KV on the device. The remaining mapped weights and recurrent state still
+need host memory. The CLI sizes the actual cache to the prompt and requested
+generation limit. On an RTX 5050, run the linked model guide, check stderr and
+`nvidia-smi`, and compare greedy output with a CPU run using `--n-gpu-layers 0`
+and omitting the expert and attention flags.
+
+To regenerate the compact F32 fixture, use the pinned source checkout and
+its CPU build with `python3 tests/reference/text_models.py CHECKOUT BUILD --architecture qwen35moe`.
 
 ### Reproduce the offload checks
 
@@ -200,7 +240,7 @@ with V and the NVIDIA driver installed.
 ```powershell
 $env:LLAMA_V_TEST_CUDA = "1"
 v -prod -cc msvc -d use_bundled_libgc -d cuda_driver test engine/offload_test.v
-.\llama-v.exe --backend cuda --n-gpu-layers auto -m models/stories260K.gguf -p "Once upon a time" -n 8
+.\llama-v.exe --backend cuda --n-gpu-layers auto --gpu-attention -m models/stories260K.gguf -p "Once upon a time" -n 8
 ```
 
 For the reported RTX 5050, repeat the last command with the original GGUF

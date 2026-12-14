@@ -4,7 +4,7 @@ Source revision `1579b02545274244eb159d204218d8dfab37baf0` (llama.cpp v1.1.1). C
 
 ## GGUF model architectures
 
-V has inference layouts for 38 of 183 model architectures. Multimodal projector types are listed separately. [Architecture names](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/src/llama-arch.cpp) · [Model dispatcher](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/src/llama-model.cpp)
+V has inference layouts for 39 of 183 model architectures. Multimodal projector types are listed separately. [Architecture names](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/src/llama-arch.cpp) · [Model dispatcher](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/src/llama-model.cpp)
 
 | Architecture | Evidence |
 | --- | --- |
@@ -39,6 +39,7 @@ V has inference layouts for 38 of 183 model architectures. Multimodal projector 
 | `qwen2` | [Qwen2.5-Coder Q4_0 completion](../tests/reference/infill-coder.json) |
 | `qwen3` | [Qwen3-0.6B and DeepSeek distill smoke tests](engine-parity.md) |
 | `qwen35` | [Qwen3.5-0.8B Q4_0](../tests/reference/qwen35.json) |
+| `qwen35moe` | [Synthetic F32 text decoder replay](../tests/reference/text-models/qwen35moe.json), [35B-A3B placement test](engine-parity.md#expert-placement-and-device-attention) |
 | `qwen3moe` | [Loggenix MoE Q8_0](../tests/reference/moe.json), [TQ1_0](../tests/reference/moe-tq1-0.json), [TQ2_0](../tests/reference/moe-tq2-0.json) |
 | `qwen3vl` | [Qwen3-VL-2B images](../tests/reference/qwen3vl-vision.json), [Qwen3-ASR-0.6B WAV transcription](../tests/reference/audio.json), [48 kHz WAV transcription](../tests/reference/audio-resampled.json), [FLAC decoding and transcription](engine-parity.md#native-flac), [WAV ADPCM transcription](../tests/reference/audio-adpcm.json), [MP3 transcription](../tests/reference/audio-mp3.json), [MPEG Audio Layer I and II transcription](../tests/reference/audio-mpeg.json) |
 | `seed_oss` | [F32 decoder replay](../tests/reference/text-models/seed_oss.json) |
@@ -48,7 +49,7 @@ V has inference layouts for 38 of 183 model architectures. Multimodal projector 
 | `xverse` | [F32 decoder replay](../tests/reference/text-models/xverse.json) |
 
 <details>
-<summary>Remaining architectures (145)</summary>
+<summary>Remaining architectures (144)</summary>
 
 `afmoe`, `arctic`, `arwkv7`, `bailingmoe`, `bailingmoe2`, `bailingmoe3`, `beam`, `bert`
 
@@ -78,15 +79,13 @@ V has inference layouts for 38 of 183 model architectures. Multimodal projector 
 
 `neo-bert`, `nomic-bert`, `nomic-bert-moe`, `olmo2`, `olmoe`, `openelm`, `paddleocr`, `pangu-embedded`
 
-`phimoe`, `plamo2`, `plamo3`, `plm`, `pockettts`, `qwen2moe`, `qwen2vl`, `qwen35moe`
+`phimoe`, `plamo2`, `plamo3`, `plm`, `pockettts`, `qwen2moe`, `qwen2vl`, `qwen3next`
 
-`qwen3next`, `qwen3tts`, `qwen3vlmoe`, `qwen4exp`, `raon1`, `refact`, `ricursive`, `rnd1`
+`qwen3tts`, `qwen3vlmoe`, `qwen4exp`, `raon1`, `refact`, `ricursive`, `rnd1`, `rwkv6`
 
-`rwkv6`, `rwkv6qwen2`, `rwkv7`, `sensenova_u1`, `smallthinker`, `spark2_5`, `stablelm`, `step35`
+`rwkv6qwen2`, `rwkv7`, `sensenova_u1`, `smallthinker`, `spark2_5`, `stablelm`, `step35`, `t5`
 
-`t5`, `t5encoder`, `talkie`, `tiny-voca`, `vllm-decision2`, `wavtokenizer-dec`, `xing4_0`, `zaya1`
-
-`zonos3`
+`t5encoder`, `talkie`, `tiny-voca`, `vllm-decision2`, `wavtokenizer-dec`, `xing4_0`, `zaya1`, `zonos3`
 
 </details>
 

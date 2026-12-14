@@ -40,3 +40,5 @@ kernel void llama_v_matvec(
         output[row] = result;
     }
 }
+
+#include "attention.h"

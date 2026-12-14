@@ -396,3 +396,5 @@ extern "C" __global__ void llamav_matvec(const u8 *weights, const float *input, 
     }
     if (lane == 0) output[row] = sum;
 }
+
+#include "attention.h"

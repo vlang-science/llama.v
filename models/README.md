@@ -260,6 +260,25 @@ in place. [Multimodal comparison](../docs/engine-parity.md#gemma-4-e2b-image-aud
 
 </details>
 
+### Qwen3.5-35B-A3B
+
+**Experimental text inference.** The [pinned Q4_K_M GGUF](https://huggingface.co/unsloth/Qwen3.5-35B-A3B-GGUF/tree/bc014a17be43adabd7066b7a86075ff935c6a4e2) is 22.02 GB. Both the [original model](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) and the GGUF list Apache-2.0. Allow disk space for the complete file and system RAM for its mapped pages, including inactive experts, and host work buffers.
+
+```bash
+revision=bc014a17be43adabd7066b7a86075ff935c6a4e2
+file=Qwen3.5-35B-A3B-Q4_K_M.gguf
+curl -fL "https://huggingface.co/unsloth/Qwen3.5-35B-A3B-GGUF/resolve/$revision/$file" \
+  -o "models/$file" &&
+printf '%s  %s\n' '3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494375' "models/$file" |
+  shasum -a 256 -c - &&
+./llama-v -m "models/$file" --backend cuda --n-gpu-layers auto \
+  --gpu-experts auto --gpu-attention --gpu-budget-mib 6144 \
+  --model-budget-mib 22000 --cache-budget-mib 256 -c 2048 -n 32 --temp 0 \
+  -p $'<|im_start|>user\n2+2=?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n'
+```
+
+This example caps weights at 6 GiB on an 8 GiB device. Available memory can reduce placement further. Of the eight experts selected per layer, the CPU runs those outside the GPU set. The planner was tested against the published shapes and numerical checks used a small model. Full-weight generation on an RTX 5050 remains unverified. [Test coverage](../docs/engine-parity.md#expert-placement-and-device-attention)
+
 ### Gemma 4 26B-A4B Instruct MoE
 
 The IQ1_S text GGUF is an 8.29 GB download. This example uses greedy decoding.

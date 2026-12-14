@@ -161,7 +161,8 @@ Select a backend with `--backend vulkan`, `--backend cuda`, `--backend metal`, o
 ```mermaid
 flowchart TB
     accTitle: CPU and GPU work during text generation
-    input["Prompt and GGUF model"] --> host["CPU inference<br/>Tokenize and normalize<br/>Attention and RoPE<br/>KV cache"]
+    input["Prompt and GGUF model"] --> host["CPU inference<br/>Tokenize and normalize<br/>RoPE and recurrent state<br/>KV mirror"]
+    host <-->|"--gpu-attention"| attn["GPU causal attention<br/>Persistent KV cache"]
     host --> text["CPU<br/>Sample and decode"]
     host <-->|"Projections and logits"| backend["Matrix-vector products"]
     backend -->|"--backend cpu"| cpu["VTL and packed GGUF routines"]
@@ -185,12 +186,19 @@ For a model larger than available VRAM, start with `--n-gpu-layers auto` on a GP
 | `--n-gpu-layers 0` | Run entirely on CPU, even with `--gpu`. |
 | `--n-gpu-layers N` | Place exactly the last N blocks' projections on the selected GPU. An oversized request fails before prefill. |
 | `--n-gpu-layers auto` | Account for device buffers and headroom, retry smaller placements on allocation failure and allow zero GPU blocks. |
+| `--gpu-experts auto` | Fit the same number of experts in each offloaded MoE layer, starting with ID 0. |
+| `--gpu-experts 0,3,7` | Place just those routed IDs on GPU in each offloaded layer. The router still selects its normal top-k. |
+| `--gpu-attention` | Run causal attention and maintain a persistent F32 KV cache on GPU for offloaded full-attention layers. |
 | `--cpu-moe` | With layer placement, run routed experts on CPU. The router projection follows the block. |
 | `--gpu-budget-mib N` | Cap GPU weights in MiB. Device workspace and headroom also have to fit in available memory. |
 
 A positive count or `auto` selects the first compiled GPU backend when no backend is specified. Omitting `--n-gpu-layers` keeps the existing backend behavior. In V, pass `backend: .cuda, n_gpu_layers: -1` to `engine.open_model` for automatic placement. Use `cpu_moe: true` to keep routed experts in RAM.
 
-The log on stderr gives the assigned weight sizes, CPU KV and recurrent storage, estimated GPU buffers and output projection device. The output head can use the GPU when all blocks and the head fit. The CPU handles token lookup, attention scores, normalization, recurrent updates, sampling, LoRA and separate media encoders in this mode. GPU projections exchange vectors with the host during prefill and decoding. The GGUF stays mapped and decoded dense tensors stay in RAM, so CPU-assigned bytes alone understate host memory needs. [Memory accounting and hardware checks](docs/engine-parity.md#layer-offloading)
+Use these options with a positive layer count or `auto`. Choose one of `--gpu-experts` and `--cpu-moe` for MoE. An empty `gpu_experts: []int{}` enables automatic placement in V. Set `gpu_attention: true` for a single causal context. The CPU keeps a KV mirror for snapshots. Multi-sequence batch contexts still use host attention and require omitting `--gpu-attention`.
+
+[Qwen3.5-35B-A3B and an 8 GiB GPU](models/README.md#qwen35-35b-a3b) · [Placement estimates and test scope](docs/engine-parity.md#expert-placement-and-device-attention)
+
+The log on stderr gives the assigned weight sizes, CPU KV and recurrent storage, estimated GPU buffers and output projection device. The output head can use the GPU when all blocks and the head fit. The CPU handles token lookup, normalization, recurrent updates, sampling, LoRA and separate media encoders in this mode. GPU projections exchange vectors with the host during prefill and decoding. The GGUF stays mapped and decoded dense tensors stay in RAM, so CPU-assigned bytes alone understate host memory needs. [Memory accounting and hardware checks](docs/engine-parity.md#layer-offloading)
 
 ### Metal on macOS
 
@@ -289,7 +297,7 @@ For Qwen3.5 and LFM2, set `recurrent_rollback_slots` when creating a context to 
 
 `context.save_state` returns versioned bytes for the KV cache, recurrent state and last logits. Use `context.restore_state` with the same GGUF files and a context that can fit the saved prefix. `context.logits` retrieves the restored logits. [State round-trip example](engine_api_test.v)
 
-- Little-endian GGUF v2 and v3 with `llama`, `qwen2`, `qwen3`, `qwen3moe`, text-only `qwen35`, `qwen3vl` for Qwen3-VL and Qwen3-ASR, `gemma`, `gemma2`, `gemma3`, dense and routed `gemma4` text layers, `gemma-embedding`, `gemma-embedding2`, `gpt2`, `phi3`, `bitnet`, or dense causal `lfm2` layers. For a split model, pass the first `*-00001-of-*.gguf` file to `-m` and keep the remaining shards in the same directory. Qwen3.5 alternates gated full attention with Gated DeltaNet. The CPU updates its recurrent state, and the selected backend runs its projections.
+- Little-endian GGUF v2 and v3 with `llama`, `qwen2`, `qwen3`, `qwen3moe`, text-only `qwen35` and `qwen35moe`, `qwen3vl` for Qwen3-VL and Qwen3-ASR, `gemma`, `gemma2`, `gemma3`, dense and routed `gemma4` text layers, `gemma-embedding`, `gemma-embedding2`, `gpt2`, `phi3`, `bitnet`, or dense causal `lfm2` layers. For a split model, pass the first `*-00001-of-*.gguf` file to `-m` and keep the remaining shards in the same directory. Qwen3.5 alternates gated full attention with Gated DeltaNet. The CPU updates its recurrent state, and the selected backend runs its projections.
 - GGUF loading validates the storage layouts of all 36 tensor types in the pinned reference. Q4_1 and Q5_1 projections use Q8_1 activations. [Tensor and projection checks](docs/engine-parity.md#auxiliary-gguf-tensors-and-q8_1-projections)
 - F32, F16, BF16, F8_E4M3, Q1_0, Q2_0, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, TQ1_0, TQ2_0, MXFP4, and NVFP4 weights. F16, BF16, and F8_E4M3 weights are expanded to F32. The CPU reads packed matrices from the memory-mapped GGUF. Vulkan, CUDA, Metal, and OpenCL upload the packed blocks and decode them during projection. [Weight format verification](docs/engine-parity.md#k-quants-and-iq4)
 - The defaults are 12 GiB for the total mapped GGUF size, 768 MiB for decoded host weights, 12 GiB for GPU weights, and 128 MiB for the KV cache and recurrent state per context. Override them in MiB with `--model-budget-mib`, `--host-weight-budget-mib`, `--gpu-budget-mib`, and `--cache-budget-mib`, or set the byte limits in V `engine.ModelOptions`. Start Qwen3.5 with `-c 256` for short prompts.

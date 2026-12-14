@@ -87,3 +87,5 @@ __kernel void llama_v_matvec(
         output[row] = partial[0];
     }
 }
+
+#include "attention.h"

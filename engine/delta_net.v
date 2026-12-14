@@ -10,13 +10,13 @@ struct DeltaConfig {
 	value_heads int
 }
 
-fn read_delta_config(g &Gguf) !DeltaConfig {
-	interval := g.optional[u32]('qwen35.full_attention_interval', 4)!
-	kernel := g.value[u32]('qwen35.ssm.conv_kernel')!
-	head_size := g.value[u32]('qwen35.ssm.state_size')!
-	key_heads := g.value[u32]('qwen35.ssm.group_count')!
-	value_heads := g.value[u32]('qwen35.ssm.time_step_rank')!
-	inner := g.value[u32]('qwen35.ssm.inner_size')!
+fn read_delta_config(g &Gguf, arch string) !DeltaConfig {
+	interval := g.optional[u32]('${arch}.full_attention_interval', 4)!
+	kernel := g.value[u32]('${arch}.ssm.conv_kernel')!
+	head_size := g.value[u32]('${arch}.ssm.state_size')!
+	key_heads := g.value[u32]('${arch}.ssm.group_count')!
+	value_heads := g.value[u32]('${arch}.ssm.time_step_rank')!
+	inner := g.value[u32]('${arch}.ssm.inner_size')!
 	if interval == 0 || interval > 128 || kernel < 2 || kernel > 32 || head_size == 0
 		|| head_size > 256 || key_heads == 0 || value_heads == 0 || value_heads > 128
 		|| value_heads % key_heads != 0 || head_size * value_heads != inner {
