@@ -260,6 +260,7 @@ pub fn (mut context Context) restore_state(data []u8) ! {
 			offset += 4
 		}
 	}
+	context.backend.gpu_rows.clear()
 	context.position = int(position)
 	context.rope_offset = int(rope_offset)
 	if isnil(context.cache.shared) {

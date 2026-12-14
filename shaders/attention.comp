@@ -1,0 +1,5 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// glslc shaders/attention.comp -o shaders/attention.spv
+#define LLAMA_VULKAN
+#include "attention.h"

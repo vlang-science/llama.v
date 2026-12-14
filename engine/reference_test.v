@@ -401,6 +401,7 @@ fn test_stories_matches_pinned_llama_cpp() ! {
 
 fn test_text_decoder_layouts_match_pinned_llama_cpp() ! {
 	models := os.join_path(@VMODROOT, 'tests', 'reference', 'text-models')
+	compare_reference(os.join_path('text-models', 'qwen35moe'), models, none)!
 	for architecture in grouped_attention_architectures {
 		compare_reference(os.join_path('text-models', architecture), models, none)!
 	}

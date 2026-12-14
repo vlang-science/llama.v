@@ -280,6 +280,8 @@ jobs:
             # Validate selection even on runners without an NVIDIA driver or device.
             if actual=$(./"$executable" --backend cuda "${args[@]}" 2> cuda.log | tr -d '\r'); then
               test "$actual" = "$expected"
+              (cd "$GITHUB_WORKSPACE" && LLAMA_V_TEST_CUDA=1 \
+                v -prod -d cuda_driver -d opencl test engine/offload_test.v)
             else
               cat cuda.log
               grep -Eq '^llama-v: (NVIDIA CUDA driver unavailable|CUDA (initialize driver|find device 0): CUDA_ERROR_NO_DEVICE)' cuda.log

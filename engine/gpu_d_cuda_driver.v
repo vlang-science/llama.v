@@ -6,15 +6,20 @@ const cuda_shader = $embed_file('../shaders/cuda_matvec.ptx')
 const cuda_threads = 128
 
 struct CudaProjector {
-	api       CudaApi @[required]
-	context   voidptr
-	kernel    voidptr
-	codebooks u64
+	api           CudaApi @[required]
+	context       voidptr
+	module_handle voidptr
+	kernel        voidptr
+	codebooks     u64
 mut:
-	weights  map[u64]u64
-	inputs   map[int]u64
-	outputs  map[int]u64
-	previous UploadedInput
+	gpu_kv           map[string]u64
+	attention_kernel voidptr
+	attention_x      u64
+	attention_y      u64
+	weights          map[u64]u64
+	inputs           map[int]u64
+	outputs          map[int]u64
+	previous         UploadedInput
 }
 
 fn new_cuda_projector() !ProjectionDevice {
@@ -48,7 +53,7 @@ fn new_cuda_projector() !ProjectionDevice {
 	api.check(api.context_pop(&previous), 'detach context')!
 	eprintln('llama-v: NVIDIA CUDA on ${unsafe { cstring_to_vstring(&name[0]) }}')
 	ready = true
-	return CudaProjector{ api: api, context: context, kernel: kernel, codebooks: codebooks }
+	return CudaProjector{ api: api, context: context, module_handle: gpu_module, kernel: kernel, codebooks: codebooks }
 }
 
 fn (api &CudaApi) allocate(bytes uint) !u64 {
@@ -75,6 +80,14 @@ fn (backend &CudaProjector) device_memory() !DeviceMemory {
 fn (mut backend CudaProjector) prepare(plan &OffloadPlan, matrices []&WeightMatrix) ! {
 	backend.api.check(backend.api.context_push(backend.context), 'attach context')!
 	defer { backend.detach() }
+	if plan.attention.buffers.len > 0 {
+		backend.api.check(backend.api.module_get_function(&backend.attention_kernel, backend.module_handle, c'llamav_attention'), 'load attention kernel')!
+		backend.attention_x = backend.api.allocate(uint(plan.attention.input_size) * sizeof(f32))!
+		backend.attention_y = backend.api.allocate(uint(plan.attention.output_size) * sizeof(f32))!
+		for name, words in plan.attention.buffers {
+			backend.gpu_kv[name] = backend.api.allocate(uint(words) * sizeof(f32))!
+		}
+	}
 	for length, _ in plan.inputs {
 		backend.api.vector_buffer(mut backend.inputs, length)!
 	}
@@ -82,7 +95,7 @@ fn (mut backend CudaProjector) prepare(plan &OffloadPlan, matrices []&WeightMatr
 		backend.api.vector_buffer(mut backend.outputs, length)!
 	}
 	for matrix in matrices {
-		if matrix.name in plan.tensors {
+		if plan.uses_gpu(matrix) {
 			backend.upload(matrix) or { return error('${matrix.name}: ${err}') }
 		}
 	}
@@ -151,6 +164,23 @@ fn (mut backend CudaProjector) project(weight &WeightMatrix, input []f32, option
 	mut output := []f32{len: weight.rows}
 	backend.api.check(backend.api.copy_to_host(output.data, y, uint(output.len) * sizeof(f32)),
 		'download projection output')!
+	return output
+}
+
+fn (mut backend CudaProjector) run_attention(call &AttentionCall) ![]f32 {
+	api := backend.api
+	api.check(api.context_push(backend.context), 'attach context')!
+	defer { backend.detach() }
+	kv := backend.gpu_kv[call.name] or { return error('missing CUDA KV buffer') }
+	if call.restore.len > 0 {
+		api.check(api.copy_to_device(kv, call.restore.data, uint(call.restore.len) * sizeof(f32)), 'restore KV')!
+	}
+	x, y := backend.attention_x, backend.attention_y
+	api.check(api.copy_to_device(x, call.input.data, uint(call.input.len) * sizeof(f32)), 'upload QKV')!
+	mut args := [voidptr(&kv), voidptr(&x), voidptr(&y)]!
+	api.check(api.launch(backend.attention_kernel, u32(call.heads), 1, 1, attention_lanes, 1, 1, 0, unsafe { nil }, &args[0], unsafe { nil }), 'launch attention')!
+	output := []f32{len: call.output_size}
+	api.check(api.copy_to_host(output.data, y, uint(output.len) * sizeof(f32)), 'download attention')!
 	return output
 }
 

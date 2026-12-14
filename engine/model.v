@@ -47,6 +47,7 @@ struct Config {
 	phi3               bool
 	phi3_rope          Phi3Rope
 	qwen3vl            Qwen3VLConfig
+	shared_hidden      int
 	expert_count       int
 	experts_used       int
 	expert_scale       f32
@@ -136,7 +137,19 @@ fn read_config(g &Gguf, architecture string) !Config {
 		return read_gemma4_config(g)
 	}
 	dim := g.value[u32]('${architecture}.embedding_length')!
-	ffn_length := g.value[u32]('${architecture}.feed_forward_length')!
+	ffn_length := if architecture == 'qwen35moe' {
+		g.value[u32]('qwen35moe.expert_feed_forward_length')!
+	} else {
+		g.value[u32]('${architecture}.feed_forward_length')!
+	}
+	shared_hidden := if architecture == 'qwen35moe' {
+		g.value[u32]('qwen35moe.expert_shared_feed_forward_length')!
+	} else {
+		u32(0)
+	}
+	if architecture == 'qwen35moe' && (shared_hidden == 0 || shared_hidden > 32768) {
+		return error('invalid Qwen3.5 shared expert width')
+	}
 	layers := g.value[u32]('${architecture}.block_count')!
 	if dim == 0 || dim > 8192 || layers == 0 || layers > 128 {
 		return error('invalid or unsupported ${architecture} model dimensions')
@@ -172,7 +185,7 @@ fn read_config(g &Gguf, architecture string) !Config {
 		return error('invalid or unsupported ${architecture} model parameters')
 	}
 	is_qwen3_moe := architecture == 'qwen3moe'
-	is_qwen35 := architecture == 'qwen35'
+	is_qwen35 := architecture in ['qwen35', 'qwen35moe']
 	is_gemma3 := architecture == 'gemma3'
 	is_gemma2 := architecture == 'gemma2'
 	is_gemma_embedding := architecture == 'gemma-embedding' || is_gemma_embedding2
@@ -237,7 +250,7 @@ fn read_config(g &Gguf, architecture string) !Config {
 	expert_count := g.optional[u32]('${architecture}.expert_count', 0)!
 	experts_used := g.optional[u32]('${architecture}.expert_used_count', 0)!
 	if expert_count > 256 || experts_used > expert_count
-		|| ((expert_count > 0 || is_qwen3_moe) && experts_used == 0) {
+		|| ((expert_count > 0 || is_qwen3_moe || architecture == 'qwen35moe') && experts_used == 0) {
 		return error('invalid MoE expert counts')
 	}
 	mut hidden := ffn_length
@@ -261,10 +274,10 @@ fn read_config(g &Gguf, architecture string) !Config {
 	}
 	mut expert_scale := f32(1)
 	if expert_count > 0 {
-		if architecture !in ['llama', 'qwen3moe']
+		if architecture !in ['llama', 'qwen3moe', 'qwen35moe']
 			|| g.optional[u32]('${architecture}.expert_group_count', 0)! > 1
 			|| g.optional[u32]('${architecture}.expert_shared_count', 0)! != 0 {
-			return error('MoE requires Llama or Qwen3 MoE layers with ungrouped, routed experts')
+			return error('MoE requires Llama, Qwen3 MoE or Qwen3.5 MoE layers with ungrouped, routed experts')
 		}
 		scale := g.optional[f32]('${architecture}.expert_weights_scale', 1)!
 		if scale < 0 || math.is_nan(scale) || math.is_inf(scale, 0) {
@@ -314,10 +327,15 @@ fn read_config(g &Gguf, architecture string) !Config {
 			Phi3Rope{}
 		}
 		qwen3vl:            qwen3vl
+		shared_hidden:      int(shared_hidden)
 		expert_count:       int(expert_count)
 		experts_used:       int(experts_used)
 		expert_scale:       expert_scale
-		delta:              if is_qwen35 { read_delta_config(g)! } else { DeltaConfig{} }
+		delta:              if is_qwen35 {
+			read_delta_config(g, architecture)!
+		} else {
+			DeltaConfig{}
+		}
 		short_conv:         short_conv
 
 		bidirectional:    is_gemma_embedding
@@ -334,8 +352,9 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 	architecture := source.value[string]('general.architecture')!
 	new_decoder := architecture in grouped_attention_architectures
 		|| architecture in classic_decoder_architectures
-	if architecture !in ['llama', 'qwen2', 'qwen3', 'qwen3moe', 'qwen35', 'qwen3vl', 'lfm2', 'gpt2',
-		'gemma', 'gemma2', 'gemma3', 'gemma4', 'gemma-embedding', 'gemma-embedding2', 'phi3', 'bitnet']
+	if architecture !in ['llama', 'qwen2', 'qwen3', 'qwen3moe', 'qwen35', 'qwen35moe', 'qwen3vl',
+		'lfm2', 'gpt2', 'gemma', 'gemma2', 'gemma3', 'gemma4', 'gemma-embedding', 'gemma-embedding2',
+		'phi3', 'bitnet']
 		&& !new_decoder {
 		return error('unsupported model architecture: ${architecture}')
 	}
@@ -351,7 +370,10 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 	c := read_config(&layout, architecture)!
 	if requested := options.n_gpu_layers {
 		layout.offload = new_offload_layout(source, c.layers, requested, options)!
+		layout.offload.configure_attention(c, options.gpu_attention)!
 		layout.offload.start(requested, true)!
+	} else if options.gpu_experts != none || options.gpu_attention {
+		return error('--gpu-experts and --gpu-attention require --n-gpu-layers')
 	} else if options.cpu_moe {
 		return error('--cpu-moe requires --n-gpu-layers')
 	}
@@ -417,7 +439,7 @@ fn load_model_weights(g &Gguf, architecture string, new_decoder bool, c Config, 
 	} else {
 		GemmaEmbedding2Weights{}
 	}
-	is_qwen35 := architecture == 'qwen35'
+	is_qwen35 := architecture in ['qwen35', 'qwen35moe']
 	has_post_norm := architecture in ['gemma2', 'gemma3', 'glm4'] || c.bidirectional
 	ffn_norm_name := if is_qwen35 || architecture == 'seed_oss' {
 		'post_attention_norm.weight'
@@ -426,15 +448,15 @@ fn load_model_weights(g &Gguf, architecture string, new_decoder bool, c Config, 
 	}
 	has_attention_bias := architecture == 'qwen2'
 	has_fused_attention := architecture in ['bloom', 'gptneox', 'qwen', 'starcoder']
-	has_qk_norm := architecture in ['qwen3', 'qwen3moe', 'qwen35', 'qwen3vl', 'lfm2', 'gemma3',
-		'apertus', 'maincoder'] || c.bidirectional
+	has_qk_norm := architecture in ['qwen3', 'qwen3moe', 'qwen35', 'qwen35moe', 'qwen3vl', 'lfm2',
+		'gemma3', 'apertus', 'maincoder'] || c.bidirectional
 	dense_attention_count := 4 + 3 * int(has_attention_bias) + 2 * int(has_qk_norm)
 	ungated_ffn := architecture in ['apertus', 'arcee']
 	gelu_ffn := has_affine_norm && architecture != 'orion'
 	ffn_tensor_count := if c.phi3 || c.fused_ffn || ungated_ffn || gelu_ffn {
 		2
 	} else {
-		3 + int(c.expert_count > 0)
+		3 + int(c.expert_count > 0) + 4 * int(c.shared_hidden > 0)
 	}
 	mut expected_count := int(has_embedding) + int(norm.len > 0) + int(has_output)
 	expected_count += int(position_table) + int(has_affine_norm) + int(has_output_bias)
@@ -864,11 +886,7 @@ fn alibi_slopes(heads int, maximum_bias f32) []f32 {
 fn attention(query []f32, keys []f32, values []f32, c Config, position int, mask AttentionMask) []f32 {
 	mut result := []f32{len: c.q_size}
 	mut scores := []f32{len: position + 1}
-	scale := if c.gemma.query_scale > 0 || c.phi3 || c.prescale_query {
-		f32(1)
-	} else {
-		f32(1.0 / math.sqrt(c.head_size))
-	}
+	scale := causal_attention_scale(c)
 	group_size := c.heads / c.kv_heads
 	attention_cap := c.gemma.attention_cap
 	inverse_cap := if attention_cap > 0 { f32(1) / attention_cap } else { f32(0) }
@@ -985,7 +1003,21 @@ fn clamp_projection(mut values []f32, limit f32) {
 }
 
 fn (layer &AttentionWeights) project_cached(query []f32, gate []f32, c Config, position int, end_position int, layer_start int, window int, cache &KvCache, mut backend Projector) ![]f32 {
-	mut attended := if isnil(cache.shared) {
+	mut attended := layer.attend_cached(query, c, position, end_position, layer_start, window, cache, mut backend)!
+	return layer.finish_attention(mut attended, gate, c, mut backend)
+}
+
+fn (layer &AttentionWeights) attend_cached(query []f32, c Config, position int, end_position int, layer_start int, window int, cache &KvCache, mut backend Projector) ![]f32 {
+	if isnil(cache.shared) && cache.cells.len == 0 && end_position == position + 1 && !isnil(layer.wo) {
+		if mut backend is ProjectorHandle {
+			if plan := backend.plan {
+				if layer.wo.name in plan.attention.buffers {
+					return backend.device_attention(layer.wo.name, query, c, position, layer_start, window, cache, &plan.attention)
+				}
+			}
+		}
+	}
+	return if isnil(cache.shared) {
 		attend_dense_cache(query, c, position, end_position, layer_start, window, cache)
 	} else {
 		end := layer_start + cache.shared.capacity * c.kv_size
@@ -1005,6 +1037,9 @@ fn (layer &AttentionWeights) project_cached(query []f32, gate []f32, c Config, p
 			}
 		)
 	}
+}
+
+fn (layer &AttentionWeights) finish_attention(mut attended []f32, gate []f32, c Config, mut backend Projector) ![]f32 {
 	for i, value in gate {
 		attended[i] *= sigmoid(value)
 	}

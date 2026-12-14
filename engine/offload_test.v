@@ -85,7 +85,7 @@ fn (device &RecordingDevice) device_memory() !DeviceMemory {
 
 fn (mut device RecordingDevice) prepare(plan &OffloadPlan, matrices []&WeightMatrix) ! {
 	for weight in matrices {
-		if weight.name in plan.tensors {
+		if plan.uses_gpu(weight) {
 			device.allocations++
 			if device.fail {
 				return error('CUDA allocate device bytes: CUDA_ERROR_OUT_OF_MEMORY')
@@ -98,6 +98,10 @@ fn (mut device RecordingDevice) project(weight &WeightMatrix, input []f32, optio
 	device.calls[weight.name]++
 	mut cpu := CpuProjector{}
 	return cpu.project(weight, input, options)
+}
+
+fn (mut device RecordingDevice) run_attention(_ &AttentionCall) ![]f32 {
+	return error('unexpected device attention')
 }
 
 fn (mut device RecordingDevice) close() {
@@ -176,21 +180,26 @@ fn test_offload_hardware_logits_and_context_reuse() ! {
 		if os.getenv('LLAMA_V_TEST_' + backend.str().to_upper()) != '1' {
 			continue
 		}
+		verify_expert_attention(backend)!
+		verify_wide_attention(backend)!
 		for count in [2, 5, -1] {
-			verify_device_logits(backend, count)!
+			verify_device_logits(backend, count, false)!
+			verify_device_logits(backend, count, true)!
 		}
 		if os.getenv('LLAMA_V_TEST_OFFLOAD_Q4') == '1' {
-			verify_quantized_offload(backend)!
+			verify_quantized_offload(backend, false)!
+			verify_quantized_offload(backend, true)!
 		}
 	}
 }
 
-fn verify_device_logits(backend Backend, count int) ! {
+fn verify_device_logits(backend Backend, count int, gpu_attention bool) ! {
 	mut reference := open_model(stories_path())!
 	defer { reference.close() or { panic(err) } }
 	mut model := open_model(stories_path(),
 		backend:              backend
 		n_gpu_layers:         count
+		gpu_attention:        gpu_attention
 		max_gpu_weight_bytes: if count == -1 { u64(400000) } else { model_byte_limit }
 	)!
 	defer { model.close() or { panic(err) } }
@@ -205,6 +214,12 @@ fn verify_device_logits(backend Backend, count int) ! {
 		assert plan.memory.backend == backend && plan.memory.total > 0
 		mut expected := cpu.decode(prompt)!
 		mut actual := session.decode(prompt)!
+		if gpu_attention {
+			assert session.backend.gpu_rows.len == plan.gpu_layers
+			assert plan.attention.kv_bytes > 0
+		} else {
+			assert session.backend.gpu_rows.len == 0
+		}
 		for _ in 0 .. 6 {
 			assert actual.len == expected.len
 			for i, value in actual {
@@ -220,11 +235,12 @@ fn verify_device_logits(backend Backend, count int) ! {
 	}
 }
 
-fn verify_quantized_offload(backend Backend) ! {
+fn verify_quantized_offload(backend Backend, gpu_attention bool) ! {
 	path := os.join_path(@VMODROOT, 'models', 'stories15M-q4_0.gguf')
 	mut model := open_model(path,
 		backend:              backend
 		n_gpu_layers:         -1
+		gpu_attention:        gpu_attention
 		max_gpu_weight_bytes: 2 * 1024 * 1024
 	)!
 	defer { model.close() or { panic(err) } }
@@ -249,5 +265,194 @@ fn verify_quantized_offload(backend Backend) ! {
 		chosen := sample(mut actual, 0)!
 		assert chosen == next
 		tokens = [next]
+	}
+}
+
+fn expert_fixture() string {
+	return os.join_path(@VMODROOT, 'tests', 'reference', 'text-models', 'qwen35moe.gguf')
+}
+
+fn test_expert_ids_select_complete_gate_up_down_sets() ! {
+	g, mut mappings := read_model_files(expert_fixture(), model_byte_limit)!
+	defer { close_mappings(mut mappings) }
+	c := read_config(&g, 'qwen35moe')!
+	assert c.experts_used == 2 && c.expert_count == 4 && c.shared_hidden == 24
+	device := DeviceMemory{ backend: .cuda, available: 1 << 24 }
+	mut layout := new_offload_layout(&g, c.layers, 2, gpu_experts: [1, 3])!
+	layout.configure_attention(c, true)!
+	layout.positions = 32
+	fixed := layout.fit(device, 2, true)!
+	assert fixed.experts.len == 2 && fixed.attention.buffers.len == 1
+	assert fixed.attention.kv_bytes == 32 * 2 * 16 * 4
+	for id in 0 .. 4 {
+		for name in ['gate', 'up', 'down'] {
+			weight := &WeightMatrix{ name: 'blk.3.ffn_${name}_exps.weight', expert: id }
+			assert fixed.uses_gpu(weight) == (id in [1, 3])
+		}
+	}
+	assert fixed.uses_gpu(&WeightMatrix{ name: 'blk.3.ffn_up_shexp.weight' })
+	assert !fixed.uses_gpu(&WeightMatrix{ name: 'blk.0.ffn_up_exps.weight', expert: 1 })
+	auto := new_offload_layout(&g, c.layers, 2,
+		gpu_experts:          []int{}
+		max_gpu_weight_bytes: fixed.gpu_bytes
+	)!
+	selected := auto.fit(device, 2, true)!
+	assert selected.gpu_bytes == fixed.gpu_bytes && selected.experts.keys().sorted() == [
+		0,
+		1,
+	]
+	for ids in [[4], [-1], [1, 1]] {
+		new_offload_layout(&g, c.layers, 2, gpu_experts: ids) or { continue }
+		assert false, 'invalid expert selection'
+	}
+	// This would fit without the KV reservation.
+	free := (fixed.gpu_bytes + fixed.workspace_bytes()) * 20 / 19 + 1
+	layout.fit(DeviceMemory{ ...device, available: free }, 2, true) or {
+		assert err.msg().contains('buffer bytes')
+		return
+	}
+	assert false, 'KV memory was not reserved'
+}
+
+fn verify_expert_attention(backend Backend) ! {
+	mut reference := open_model(expert_fixture())!
+	defer { reference.close() or { panic(err) } }
+	mut cpu := reference.new_context(32)!
+	defer { cpu.close() }
+	mut model := open_model(expert_fixture(),
+		backend:       backend
+		n_gpu_layers:  4
+		gpu_experts:   [1, 3]
+		gpu_attention: true
+	)!
+	defer { model.close() or { panic(err) } }
+	mut session := model.new_context(32)!
+	defer { session.close() }
+	prompt := reference.tokenize('ab cab', 32)!
+	mut actual := session.decode(prompt)!
+	mut expected := cpu.decode(prompt)!
+	snapshot := session.save_state()!
+	assert session.backend.gpu_rows['blk.3.attn_output.weight'] == prompt.len
+	for id in [17, 1, 17, 1, 0] {
+		for j, value in actual {
+			assert math.abs(value - expected[j]) < 0.001
+		}
+		chosen := sample(mut actual, 0)!
+		assert chosen == id
+		actual = session.decode([id])!
+		expected = cpu.decode([id])!
+	}
+	session.reset()!
+	session.decode([1, 2, 3, 4, 5])!
+	session.restore_state(snapshot)!
+	assert session.backend.gpu_rows.len == 0
+	replay := session.decode([17])!
+	cpu.reset()!
+	cpu.decode(prompt)!
+	baseline := cpu.decode([17])!
+	for j, value in replay {
+		assert math.abs(value - baseline[j]) < 0.001
+	}
+}
+
+// Shapes and storage types from the 35B-A3B Q4_K_M header. This allocates
+// metadata only, so CI exercises an 8 GiB device without a large download.
+fn qwen35_test_tensor(kind WeightKind, dimensions ...int) TensorInfo {
+	mut elements := u64(1)
+	for dimension in dimensions { elements *= u64(dimension) }
+	return TensorInfo{ shape: dimensions.clone(), kind: kind, count: elements, size: elements / u64(kind.block_elements()) * u64(kind.block_bytes()) }
+}
+
+fn test_35b_moe_on_an_eight_gib_device() ! {
+	mut tensors := map[string]TensorInfo{}
+	tensors['token_embd.weight'] = qwen35_test_tensor(.q8_0, 2048, 248320)
+	tensors['output.weight'] = qwen35_test_tensor(.q6_k, 2048, 248320)
+	tensors['output_norm.weight'] = qwen35_test_tensor(.fp32, 2048)
+	c := Config{ layers: 40, heads: 16, kv_heads: 2, head_size: 256, q_size: 4096, kv_size: 512, delta: DeltaConfig{ interval: 4 } }
+	for i in 0 .. c.layers {
+		p := 'blk.${i}.'
+		for name in ['attn_norm', 'post_attention_norm', 'ffn_gate_inp_shexp'] {
+			tensors[p + name + '.weight'] = qwen35_test_tensor(.fp32, 2048)
+		}
+		tensors[p + 'ffn_gate_inp.weight'] = qwen35_test_tensor(.fp32, 2048, 256)
+		for name in ['ffn_up', 'ffn_gate'] {
+			tensors[p + name + '_exps.weight'] = qwen35_test_tensor(.q4_k, 2048, 512, 256)
+			tensors[p + name + '_shexp.weight'] = qwen35_test_tensor(.q8_0, 2048, 512)
+		}
+		tensors[p + 'ffn_down_exps.weight'] = qwen35_test_tensor(.q5_k, 512, 2048, 256)
+		tensors[p + 'ffn_down_shexp.weight'] = qwen35_test_tensor(.q8_0, 512, 2048)
+		if c.delta.recurrent(i) {
+			tensors[p + 'attn_gate.weight'] = qwen35_test_tensor(.q8_0, 2048, 4096)
+			tensors[p + 'attn_qkv.weight'] = qwen35_test_tensor(.q8_0, 2048, 8192)
+			tensors[p + 'ssm_out.weight'] = qwen35_test_tensor(.q8_0, 4096, 2048)
+			for name in ['ssm_alpha.weight', 'ssm_beta.weight'] {
+				tensors[p + name] = qwen35_test_tensor(.q8_0, 2048, 32)
+			}
+			tensors[p + 'ssm_conv1d.weight'] = qwen35_test_tensor(.fp32, 4, 8192)
+			tensors[p + 'ssm_norm.weight'] = qwen35_test_tensor(.fp32, 128)
+			for name in ['ssm_dt.bias', 'ssm_a'] {
+				tensors[p + name] = qwen35_test_tensor(.fp32, 32)
+			}
+		} else {
+			tensors[p + 'attn_k_norm.weight'] = qwen35_test_tensor(.fp32, 256)
+			tensors[p + 'attn_q_norm.weight'] = qwen35_test_tensor(.fp32, 256)
+			tensors[p + 'attn_output.weight'] = qwen35_test_tensor(.q8_0, 4096, 2048)
+			tensors[p + 'attn_q.weight'] = qwen35_test_tensor(.q8_0, 2048, 8192)
+			for name in ['attn_k.weight', 'attn_v.weight'] {
+				tensors[p + name] = qwen35_test_tensor(.q8_0, 2048, 512)
+			}
+		}
+	}
+	assert tensors.len == 733
+	g := Gguf{ tensors: tensors }
+	mut layout := new_offload_layout(&g, 40, -1,
+		gpu_experts:          []int{}
+		max_gpu_weight_bytes: u64(6) << 30
+	)!
+	assert layout.total == u64(22005033472)
+	layout.configure_attention(c, true)!
+	layout.positions = 2048
+	memory := DeviceMemory{ backend: .cuda, total: u64(8) << 30, available: u64(7) << 30 }
+	plan := layout.fit(memory, -1, true)!
+	assert plan.gpu_layers == 40 && plan.experts.len == 58
+	assert plan.gpu_bytes == u64(1998151680) + 58 * u64(76021760)
+	assert plan.attention.kv_bytes == u64(80) << 20 && plan.attention.buffers.len == 10
+	assert plan.gpu_bytes + plan.workspace_bytes() + plan.attention.total_bytes() < memory.available
+	tight := layout.fit(DeviceMemory{ ...memory, available: u64(3) << 30 }, -1, true)!
+	assert tight.gpu_layers == 40 && tight.experts.len < plan.experts.len
+	layout.positions = 8192
+	longer := layout.fit(DeviceMemory{ ...memory, available: u64(3) << 30 }, -1, true)!
+	assert longer.experts.len < tight.experts.len
+}
+
+// Exercise the 35B-A3B head dimensions with nonzero inputs. The final row
+// also checks masking, scaling and a stable softmax on high magnitude scores.
+fn verify_wide_attention(backend Backend) ! {
+	c := Config{ heads: 16, kv_heads: 2, head_size: 256, q_size: 4096, kv_size: 512 }
+	name := 'blk.3.attn_output.weight'
+	mut device := new_projector(backend)!
+	defer { device.close() }
+	mut plan := OffloadPlan{ memory: device.device_memory()! }
+	plan.attention.add(name, AttentionShape{ query: c.q_size, kv: c.kv_size, heads: c.heads }, 9, plan.memory)!
+	device.prepare(&plan, [])!
+	mut handle := ProjectorHandle{ projector: device }
+	mut cache := KvCache{ keys: []f32{len: 9 * c.kv_size}, values: []f32{len: 9 * c.kv_size} }
+	for position in 0 .. 9 {
+		for i in 0 .. c.kv_size {
+			k := position * c.kv_size + i
+			cache.keys[k] = math.sinf(f32(k) * 0.017)
+			cache.values[k] = math.cosf(f32(k) * 0.053)
+		}
+		query := []f32{len: c.q_size, init: math.sinf(f32(index) * 0.009 + position) * if position == 8 {
+			f32(50)
+		} else {
+			f32(1)
+		}}
+		window := if position > 4 { 3 } else { 0 }
+		expected := attend_dense_cache(query, c, position, position + 1, 0, window, &cache)
+		actual := handle.device_attention(name, query, c, position, 0, window, &cache, &plan.attention)!
+		for j, score in expected {
+			assert math.abs(actual[j] - score) < 0.001
+		}
 	}
 }

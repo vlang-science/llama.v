@@ -5,8 +5,11 @@ pub struct ModelOptions {
 pub mut:
 	backend Backend
 	// Unset preserves the original backend. -1 fits available memory, 0 forces CPU.
-	n_gpu_layers             ?int
-	cpu_moe                  bool
+	n_gpu_layers ?int
+	cpu_moe      bool
+	// Empty selects a balanced automatic budget. Non-empty IDs are zero based.
+	gpu_experts              ?[]int
+	gpu_attention            bool
 	max_model_bytes          u64 = model_byte_limit
 	max_decoded_weight_bytes u64 = f32_weight_byte_limit
 	max_gpu_weight_bytes     u64 = model_byte_limit
@@ -147,7 +150,7 @@ fn (mut model Model) new_inference_context(positions int, options ContextOptions
 			rollback_slots: options.recurrent_rollback_slots
 		)!
 	}
-	backend := model.new_projector_handle(options, cache.storage_bytes())!
+	backend := model.new_projector_handle(options, cache.storage_bytes(), positions)!
 	model.live_contexts++
 	return &Context{ capacity: positions, model: model, cache: cache, backend: backend, owns_backend: true }
 }
@@ -274,6 +277,7 @@ pub fn (mut context Context) reset() ! {
 			state.memory[i] = 0
 		}
 	}
+	context.backend.gpu_rows.clear()
 	context.position = 0
 	context.rope_offset = 0
 	context.cache.release_shared_rows()

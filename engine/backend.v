@@ -30,16 +30,17 @@ mut:
 	loras              []LoraSelection
 	control_vector     &ControlVector = unsafe { nil }
 	projector          ProjectionDevice
+	gpu_rows           map[string]int
 }
 
-fn (mut model Model) new_projector_handle(options ContextOptions, cache_bytes u64) !&ProjectorHandle {
+fn (mut model Model) new_projector_handle(options ContextOptions, cache_bytes u64, positions int) !&ProjectorHandle {
 	loras := model.resolve_loras(options.loras)!
 	model.validate_control_vector(options.control_vector)!
 	mut plan := ?OffloadPlan(none)
 	projector := if isnil(model.offload) {
 		new_projector(model.options.backend)!
 	} else {
-		device, placement := model.offload.acquire()!
+		device, placement := model.offload.acquire_context(positions)!
 		plan = placement
 		model.offload.report(model.arch, &placement, cache_bytes)
 		device
@@ -90,7 +91,7 @@ fn (mut handle ProjectorHandle) project_weight(weight &WeightMatrix, input []f32
 
 fn (mut handle ProjectorHandle) project_unscaled(weight &WeightMatrix, input []f32, options ProjectionOptions) ![]f32 {
 	if plan := handle.plan {
-		if weight.name !in plan.tensors {
+		if !plan.uses_gpu(weight) {
 			mut cpu := CpuProjector{}
 			return handle.project_on(mut cpu, weight, input, options)
 		}
