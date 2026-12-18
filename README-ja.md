@@ -186,6 +186,7 @@ flowchart TB
 | `--n-gpu-layers N` | 末尾 N 層の射影を GPU に配置します。指定した層数が収まらない場合はプロンプト処理前にエラーを返します。 |
 | `--n-gpu-layers auto` | GPU の作業領域と余裕分を見込み、確保に失敗すると配置を縮小して再試行します。0層になる場合もあります。 |
 | `--gpu-experts auto` | GPU 担当の MoE 層ごとに、ID 0 から同じ個数の Expert を空き容量に合わせて配置します。 |
+| `--gpu-experts dynamic` | `auto` と同じ予算で開始し、各層で最近よく選ばれる Expert に GPU の枠を入れ替えます。 |
 | `--gpu-experts 0,3,7` | 各 GPU 担当層で指定 ID の Expert を GPU に置きます。ルーターの選択数や選択方法は変わりません。 |
 | `--gpu-attention` | GPU 担当層の通常の因果 Attention を GPU で計算し、F32 の KV キャッシュを GPU に保持します。 |
 | `--cpu-moe` | 層数指定と併用すると、ルーターの射影は各層の配置に従い、選ばれた Expert は CPU で実行します。 |
@@ -194,6 +195,8 @@ flowchart TB
 正の層数または `auto` を指定してバックエンドを省略すると、ビルドに含まれる最初の GPU バックエンドを選びます。`--n-gpu-layers` を省略した場合は従来の動作です。V API では `engine.open_model` に `backend: .cuda, n_gpu_layers: -1` を渡すと自動配置になります。`cpu_moe: true` でルーティング対象の Expert を RAM に置けます。
 
 これらのオプションは `--n-gpu-layers` に正の数か `auto` を指定して使います。`--gpu-experts` と `--cpu-moe` は併用できません。V API では `gpu_experts: []int{}` で自動配置、`gpu_attention: true` で単一系列の GPU Attention を有効にします。状態保存用に CPU にも KV の控えを保持します。複数系列のバッチでは `--gpu-attention` を省略して CPU の Attention を使います。
+
+V API で動的配置を使う場合は `dynamic_experts: true` を指定し、`gpu_experts` は省略します。CLI で `--gpu-experts` を指定すると、終了時に CPU と GPU で処理した Expert の延べ数、入れ替えの完了回数と転送量を標準エラーに表示します。`context.expert_stats()` でも取得できます。同じプロンプトと予算で `auto` と `dynamic` を比較してください。同じ Expert が繰り返し選ばれる場合に有効ですが、転送が増えると遅くなることもあります。
 
 [8 GiB GPU で Qwen3.5-35B-A3B を試す](models/README-ja.md#qwen35-35b-a3b) · [配置の見積もりと検証範囲](docs/engine-parity.md#expert-placement-and-device-attention)
 

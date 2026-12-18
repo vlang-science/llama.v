@@ -276,6 +276,8 @@ printf '%s  %s\n' '3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494
 
 8 GiB GPU 向けに、重みを最大 6 GiB に制限した例です。空き容量に応じて配置数が下がります。各層のルーターが選んだ 8 個のうち、GPU に配置しなかった Expert は CPU で実行します。公開版の形状で配置を検証し、小型モデルで数値を比較しました。35B の全重みを使った RTX 5050 での生成は未検証です。[検証内容](../docs/engine-parity.md#expert-placement-and-device-attention)
 
+動的配置を試すには上のコマンドの `--gpu-experts auto` を `--gpu-experts dynamic` に変更します。GPU の初期予算は同じです。各層で使用頻度に応じて常駐する Expert を入れ替えます。ルーターが選択する数は 8 個のままです。標準エラーに入れ替え回数と転送量（MiB）を表示します。GPU に配置した Expert が 0 個または全数の層では、入れ替えは発生しません。
+
 ### Gemma 4 26B-A4B Instruct MoE
 
 テキスト推論用の IQ1_S GGUF は 8.29 GB です。この例では温度を0にして実行します。

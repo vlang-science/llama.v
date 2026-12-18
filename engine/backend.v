@@ -31,6 +31,7 @@ mut:
 	control_vector     &ControlVector = unsafe { nil }
 	projector          ProjectionDevice
 	gpu_rows           map[string]int
+	expert_cache       ExpertCache
 }
 
 fn (mut model Model) new_projector_handle(options ContextOptions, cache_bytes u64, positions int) !&ProjectorHandle {
@@ -47,6 +48,7 @@ fn (mut model Model) new_projector_handle(options ContextOptions, cache_bytes u6
 	}
 	return &ProjectorHandle{
 		plan:               plan
+		expert_cache:       ExpertCache{ dynamic: model.options.dynamic_experts }
 		q8_activation_mode: if model.config.gemma.embedding_scale > 0 {
 			.opencl_integer
 		} else if model.arch == 'qwen3vl' {
@@ -91,6 +93,13 @@ fn (mut handle ProjectorHandle) project_weight(weight &WeightMatrix, input []f32
 
 fn (mut handle ProjectorHandle) project_unscaled(weight &WeightMatrix, input []f32, options ProjectionOptions) ![]f32 {
 	if plan := handle.plan {
+		if handle.expert_cache.dynamic && weight.name.ends_with('_exps.weight') {
+			if slot := handle.expert_cache.resident(weight) {
+				return handle.project_on(mut handle.projector, slot, input, options)
+			}
+			mut cpu := CpuProjector{}
+			return handle.project_on(mut cpu, weight, input, options)
+		}
 		if !plan.uses_gpu(weight) {
 			mut cpu := CpuProjector{}
 			return handle.project_on(mut cpu, weight, input, options)
@@ -162,6 +171,7 @@ fn (mut handle ProjectorHandle) embedding(weight &WeightMatrix, token int) ![]f3
 
 fn (mut handle ProjectorHandle) close() {
 	handle.projector.close()
+	handle.expert_cache.by_tensor.clear()
 	handle.control_vector = unsafe { nil }
 }
 

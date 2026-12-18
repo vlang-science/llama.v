@@ -235,6 +235,11 @@ fn (backend &MetalProjector) allocate(bytes uint) !voidptr {
 	return buffer
 }
 
+fn (mut backend MetalProjector) overwrite_expert(slot &WeightMatrix, data []u8) ! {
+	entry := backend.weights[u64(voidptr(slot))] or { return error('missing Metal expert slot') }
+	unsafe { C.memcpy(metal_object(entry.buffer, c'contents'), data.data, data.len) }
+}
+
 fn (mut backend MetalProjector) upload(weight &WeightMatrix) !voidptr {
 	key := u64(voidptr(weight))
 	if cached := backend.weights[key] {

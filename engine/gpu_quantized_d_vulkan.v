@@ -61,6 +61,32 @@ fn (packed &VulkanPackedProjection) close() {
 	}
 }
 
+fn load_packed_shard(buffer &vulkan.GpuBuffer, data []u8) ! {
+	if data.len % 4 == 0 {
+		buffer.load(data)!
+	} else {
+		mut padded := []u8{len: (data.len + 3) & ~3}
+		copy(mut padded, data)
+		buffer.load(padded)!
+	}
+}
+
+fn (mut backend VulkanProjector) overwrite_expert(slot &WeightMatrix, data []u8) ! {
+	key := u64(voidptr(slot))
+	if !slot.kind.is_quantized() {
+		matrix := backend.weights[key] or { return error('missing Vulkan expert slot') }
+		matrix.data.data.load(data)!
+		return
+	}
+	buffers := backend.packed.weights[key] or { return error('missing packed Vulkan expert slot') }
+	row_bytes := data.len / slot.rows
+	shard_bytes := (packed_buffer_limit / row_bytes) * row_bytes
+	for i, buffer in buffers {
+		start := i * shard_bytes
+		load_packed_shard(buffer, data[start..start + math.min(shard_bytes, data.len - start)])!
+	}
+}
+
 fn upload_packed_matrix(device &vulkan.Device, packed []u8, bytes_per_buffer int) ![]&vulkan.GpuBuffer {
 	mut buffers := []&vulkan.GpuBuffer{}
 	mut complete := false
@@ -78,13 +104,7 @@ fn upload_packed_matrix(device &vulkan.Device, packed []u8, bytes_per_buffer int
 		aligned_size := (data.len + 3) & ~3
 		buffer := device.buffer(vulkan.DeviceSize(aligned_size))!
 		buffers << buffer
-		if aligned_size == data.len {
-			buffer.load(data)!
-		} else {
-			mut padded := []u8{len: aligned_size}
-			copy(mut padded, data)
-			buffer.load(padded)!
-		}
+		load_packed_shard(buffer, data)!
 	}
 	complete = true
 	return buffers

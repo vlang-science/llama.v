@@ -43,6 +43,7 @@ mut:
 	project(weight &WeightMatrix, input []f32, options ProjectionOptions) ![]f32
 	close()
 	prepare(plan &OffloadPlan, matrices []&WeightMatrix) !
+	overwrite_expert(slot &WeightMatrix, data []u8) !
 	run_attention(call &AttentionCall) ![]f32
 }
 
@@ -159,7 +160,11 @@ fn new_offload_layout(g &Gguf, layers int, requested int, options ModelOptions) 
 			output << matrix
 		}
 	}
-	if ids := options.gpu_experts {
+	if options.dynamic_experts && options.gpu_experts != none {
+		return error('dynamic expert placement cannot be combined with a fixed selection')
+	}
+	selected := if options.dynamic_experts { ?[]int([]int{}) } else { options.gpu_experts }
+	if ids := selected {
 		if options.cpu_moe || requested == 0 || expert_count == 0 {
 			return error('--gpu-experts requires an MoE model with GPU layers and cannot be combined with --cpu-moe')
 		}
@@ -172,7 +177,7 @@ fn new_offload_layout(g &Gguf, layers int, requested int, options ModelOptions) 
 		}
 	}
 	return &OffloadLayout{
-		selected:     options.gpu_experts
+		selected:     selected
 		expert_count: expert_count
 		expert_limit: expert_count
 		backend:      if options.backend == .cpu && requested != 0 { .gpu } else { options.backend }

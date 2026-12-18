@@ -39,7 +39,7 @@ const usage = 'Usage: llama-v -m MODEL.gguf [options]
       --backend NAME    Use cpu (default), vulkan, cuda, metal, or opencl for matrix-vector products
       --gpu             Use the first compiled GPU backend in the order Vulkan, CUDA, Metal, OpenCL
       --n-gpu-layers N  Offload projections in the last N blocks (0 = CPU, auto = fit device memory)
-      --gpu-experts IDS  GPU expert IDs per offloaded MoE layer (e.g. 0,3,7 or auto)
+      --gpu-experts IDS  MoE placement per GPU layer (auto, dynamic, or IDs such as 0,3,7)
       --gpu-attention    Run causal attention with a persistent GPU KV cache
       --cpu-moe         Keep routed expert weights on CPU with --n-gpu-layers
       --model-draft PATH       Draft GGUF for speculative decoding
@@ -237,7 +237,14 @@ fn parse_options(args []string) !Options {
 						explicit_cpu = opts.engine.backend == .cpu
 					}
 					'--gpu-experts' {
-						opts.engine.gpu_experts = parse_gpu_experts(value)!
+						if opts.engine.dynamic_experts || opts.engine.gpu_experts != none {
+							return error('specify --gpu-experts only once')
+						}
+						if value == 'dynamic' {
+							opts.engine.dynamic_experts = true
+						} else {
+							opts.engine.gpu_experts = parse_gpu_experts(value)!
+						}
 					}
 					'--n-gpu-layers' {
 						opts.engine.n_gpu_layers = parse_gpu_layers(value)!
@@ -370,10 +377,11 @@ fn parse_options(args []string) !Options {
 	if opts.model == '' {
 		return error('specify a model with --model')
 	}
-	if opts.engine.gpu_experts != none && opts.engine.cpu_moe {
+	has_experts := opts.engine.dynamic_experts || opts.engine.gpu_experts != none
+	if has_experts && opts.engine.cpu_moe {
 		return error('--gpu-experts cannot be combined with --cpu-moe')
 	}
-	if opts.engine.gpu_attention || opts.engine.gpu_experts != none {
+	if opts.engine.gpu_attention || has_experts {
 		layers := opts.engine.n_gpu_layers or { 0 }
 		if layers == 0 {
 			return error('--gpu-experts and --gpu-attention require --n-gpu-layers auto or a positive count')
@@ -422,7 +430,7 @@ fn parse_gpu_experts(value string) ![]int {
 	if value == 'auto' { return ids }
 	for item in value.split(',') {
 		if item.len == 0 || !item.bytes().all(it.is_digit()) {
-			return error('--gpu-experts expects auto or comma-separated zero-based IDs')
+			return error('--gpu-experts expects auto, dynamic or comma-separated zero-based IDs')
 		}
 		id := int(strconv.parse_uint(item, 10, 31)!)
 		if id in ids || id >= 256 { return error('invalid or duplicate GPU expert ID') }
@@ -608,6 +616,12 @@ fn run(opts Options) ! {
 	cache_positions := prompt_positions + steps - 1
 	mut session := model.new_context(cache_positions, control_vector: control_vector)!
 	defer {
+		if opts.engine.dynamic_experts || opts.engine.gpu_experts != none {
+			stats := session.expert_stats()
+			mode := if opts.engine.dynamic_experts { 'Dynamic' } else { 'Static' }
+			mib := f64(stats.uploaded_bytes) / (1024 * 1024)
+			eprintln('${mode} experts: ${stats.gpu_routes} GPU routes, ${stats.cpu_routes} CPU routes, ${stats.replacements} replacements, ${mib:.2f} MiB of replacement uploads')
+		}
 		session.close()
 	}
 	mut logits := if prepared := media_prompt {

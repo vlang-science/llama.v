@@ -143,6 +143,9 @@ fn (ffn &MoeFfn) project(input []f32, c Config, mut backend Projector) ![]f32 {
 
 fn (ffn &MoeFfn) project_experts(input []f32, logits []f32, c Config, mut backend Projector) ![]f32 {
 	routes := route_experts(logits, c.experts_used)!
+	if mut backend is ProjectorHandle {
+		backend.route_experts(ffn.experts, routes)!
+	}
 	mut result := []f32{len: input.len}
 	for route in routes {
 		values := ffn.experts[route.id].project(input, mut backend)!

@@ -279,6 +279,8 @@ printf '%s  %s\n' '3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494
 
 This example caps weights at 6 GiB on an 8 GiB device. Available memory can reduce placement further. Of the eight experts selected per layer, the CPU runs those outside the GPU set. The planner was tested against the published shapes and numerical checks used a small model. Full-weight generation on an RTX 5050 remains unverified. [Test coverage](../docs/engine-parity.md#expert-placement-and-device-attention)
 
+To try adaptive placement, change `--gpu-experts auto` to `--gpu-experts dynamic` in the command above. Both start with the same GPU memory budget. Each layer can replace a resident expert with a more frequently selected one. The router still selects eight experts. Check the replacement count and MiB transferred on stderr. A layer with zero or all experts on the GPU needs no replacements.
+
 ### Gemma 4 26B-A4B Instruct MoE
 
 The IQ1_S text GGUF is an 8.29 GB download. This example uses greedy decoding.
