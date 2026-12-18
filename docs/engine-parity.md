@@ -176,8 +176,8 @@ projectors run on CPU in this mode.
 Routed MoE blocks normally reserve all their expert matrices on the selected
 device and evaluate only the router's top-k. With `--cpu-moe` the expert
 matrices stay on the host, while the router and shared projections follow
-their block. Dynamic expert migration and splitting an individual matrix
-across devices remain future work.
+their block. A routed expert moves as a unit. Splitting an individual
+matrix across devices remains future work.
 
 ### Expert placement and device attention
 
@@ -190,6 +190,29 @@ zero. The IDs are static. Top-k routing still uses every router logit. A
 failed automatic allocation releases the device cache and reduces the expert
 count before reducing layers. Vulkan also observes a conservative allocation
 count limit because VSL allocates one storage buffer per matrix or shard.
+
+With `--gpu-experts dynamic`, each offloaded MoE layer starts with the
+automatic plan. The top-k router sees every expert. A selected CPU expert
+can replace the least frequently selected GPU expert when its count leads
+by at least three. Counts halve every 32 visits to the layer. A layer
+can replace one expert per four visits at most. These thresholds limit
+transfers on short bursts and let the cache adapt to a change of topic.
+
+The [cache](../engine/expert_cache.v) overwrites a slot synchronously before
+computing the selected experts. The physical buffers keep their original
+shape and allocation. Gate, up and down weights (including fused gate/up)
+stay together. Packed weights retain their GGUF representation. Per-expert
+scales and LoRA indexing follow the logical ID. An interrupted copy returns
+an error and disables that slot until the context is recreated. The CPU
+can still use the original mapped matrices after a reset.
+
+Each projector owns its history. Independent contexts have separate slots.
+Batch sequences share a projector and its counters. Reset and state restore
+keep this performance state warm. Snapshots do not serialize it. In the V
+API, `Context.expert_stats()` and `BatchContext.expert_stats()` report
+`gpu_routes`, `cpu_routes`, `replacements` and `uploaded_bytes`. One route
+means one selected expert in one layer, counted after placement. The last
+two fields count completed replacements only, excluding the initial upload.
 
 `--gpu-attention` supports one causal sequence with head widths up to 512.
 The [shared kernel](../shaders/attention.h) runs one group per query head,
@@ -207,6 +230,17 @@ batches must omit this option. Gated DeltaNet recurrent updates remain on CPU.
 | Loggenix Q8_0 on Vulkan | IDs 1, 3 and 7 resident per block. Ten greedy tokens matched CPU. |
 | Gemma 4 26B-A4B IQ1_S on Metal | 1,024 MiB weight cap, 30 attention layers, one resident expert of 128 per block. Same short arithmetic answer as CPU. |
 | [35B-A3B Q4_K_M](../models/README.md#qwen35-35b-a3b) | The 733 tensor shapes were exercised with a sparse, zero-filled model on Metal. The CUDA placement test uses a simulated 8 GiB device with 7 GiB free. Full-weight 35B generation and NVIDIA hardware remain unverified. |
+
+The following Apple M4 Metal runs used the same greedy prompts from the
+[model guide](../models/README.md), `--n-gpu-layers auto --gpu-attention`
+and a fixed weight budget. The Loggenix run used `-c 128 -n 22 --temp 0`.
+Both placements matched CPU output on these prompts. GPU route counts
+measure placement. Timing also depends on transfers and device throughput.
+
+| Model | Weight cap | Slots per layer | GPU routes with `auto` | GPU routes with `dynamic` | Replacements | Replacement uploads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Loggenix Q8_0 | 105 MiB | 3/8 | 284/656 | 445/656 | 21 | 16.73 MiB |
+| Gemma 4 26B-A4B IQ1_S | 1,024 MiB | 1/128 | 69/5,280 | 383/5,280 | 47 | 84.69 MiB |
 
 With a 6 GiB weight cap and 2,048 positions, the simulated CUDA plan places
 40 blocks, 58 of 256 routed IDs per block, 6,110.59 MiB of weights and 80 MiB

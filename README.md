@@ -187,6 +187,7 @@ For a model larger than available VRAM, start with `--n-gpu-layers auto` on a GP
 | `--n-gpu-layers N` | Place exactly the last N blocks' projections on the selected GPU. An oversized request fails before prefill. |
 | `--n-gpu-layers auto` | Account for device buffers and headroom, retry smaller placements on allocation failure and allow zero GPU blocks. |
 | `--gpu-experts auto` | Fit the same number of experts in each offloaded MoE layer, starting with ID 0. |
+| `--gpu-experts dynamic` | Start with the same budget as `auto` and reuse GPU slots for experts recently selected more often in each layer. |
 | `--gpu-experts 0,3,7` | Place just those routed IDs on GPU in each offloaded layer. The router still selects its normal top-k. |
 | `--gpu-attention` | Run causal attention and maintain a persistent F32 KV cache on GPU for offloaded full-attention layers. |
 | `--cpu-moe` | With layer placement, run routed experts on CPU. The router projection follows the block. |
@@ -195,6 +196,8 @@ For a model larger than available VRAM, start with `--n-gpu-layers auto` on a GP
 A positive count or `auto` selects the first compiled GPU backend when no backend is specified. Omitting `--n-gpu-layers` keeps the existing backend behavior. In V, pass `backend: .cuda, n_gpu_layers: -1` to `engine.open_model` for automatic placement. Use `cpu_moe: true` to keep routed experts in RAM.
 
 Use these options with a positive layer count or `auto`. Choose one of `--gpu-experts` and `--cpu-moe` for MoE. An empty `gpu_experts: []int{}` enables automatic placement in V. Set `gpu_attention: true` for a single causal context. The CPU keeps a KV mirror for snapshots. Multi-sequence batch contexts still use host attention and require omitting `--gpu-attention`.
+
+For adaptive placement in V, set `dynamic_experts: true` and leave `gpu_experts` unset. With `--gpu-experts`, the CLI prints CPU and GPU route counts, completed replacements and their transfer volume to stderr. The same counters are available from `context.expert_stats()`. Compare `auto` and `dynamic` with the same prompt and budget. Repeated routes can benefit, while frequent uploads can increase latency.
 
 [Qwen3.5-35B-A3B and an 8 GiB GPU](models/README.md#qwen35-35b-a3b) · [Placement estimates and test scope](docs/engine-parity.md#expert-placement-and-device-attention)
 

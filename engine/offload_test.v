@@ -74,6 +74,9 @@ fn test_large_output_head_stays_on_cpu_when_blocks_fit() ! {
 struct RecordingDevice {
 	fail bool
 mut:
+	uploads     int
+	fail_at     int
+	contents    map[u64]&WeightMatrix
 	allocations int
 	closes      int
 	calls       map[string]int
@@ -97,7 +100,15 @@ fn (mut device RecordingDevice) prepare(plan &OffloadPlan, matrices []&WeightMat
 fn (mut device RecordingDevice) project(weight &WeightMatrix, input []f32, options ProjectionOptions) ![]f32 {
 	device.calls[weight.name]++
 	mut cpu := CpuProjector{}
-	return cpu.project(weight, input, options)
+	stored := device.contents[u64(voidptr(weight))] or { weight }
+	return cpu.project(stored, input, options)
+}
+
+fn (mut device RecordingDevice) overwrite_expert(slot &WeightMatrix, data []u8) ! {
+	device.uploads++
+	if device.uploads == device.fail_at { return error('interrupted upload') }
+	kind := if slot.kind.is_quantized() { slot.kind } else { WeightKind.fp32 }
+	device.contents[u64(voidptr(slot))] = matrix_from_weights(data.clone(), kind, slot.rows, slot.cols)
 }
 
 fn (mut device RecordingDevice) run_attention(_ &AttentionCall) ![]f32 {
@@ -106,6 +117,7 @@ fn (mut device RecordingDevice) run_attention(_ &AttentionCall) ![]f32 {
 
 fn (mut device RecordingDevice) close() {
 	device.allocations = 0
+	device.contents.clear()
 	device.closes++
 }
 
@@ -181,6 +193,8 @@ fn test_offload_hardware_logits_and_context_reuse() ! {
 			continue
 		}
 		verify_expert_attention(backend)!
+		verify_dynamic_decode(backend)!
+		verify_dynamic_fused(new_projector(backend)!)!
 		verify_wide_attention(backend)!
 		for count in [2, 5, -1] {
 			verify_device_logits(backend, count, false)!
@@ -415,6 +429,15 @@ fn test_35b_moe_on_an_eight_gib_device() ! {
 	memory := DeviceMemory{ backend: .cuda, total: u64(8) << 30, available: u64(7) << 30 }
 	plan := layout.fit(memory, -1, true)!
 	assert plan.gpu_layers == 40 && plan.experts.len == 58
+	mut adaptive := new_offload_layout(&g, 40, -1,
+		dynamic_experts:      true
+		max_gpu_weight_bytes: u64(6) << 30
+	)!
+	adaptive.configure_attention(c, true)!
+	adaptive.positions = 2048
+	initial := adaptive.fit(memory, -1, true)!
+	assert initial.experts == plan.experts && initial.gpu_bytes == plan.gpu_bytes
+	assert initial.allocations == plan.allocations && initial.attention.total_bytes() == plan.attention.total_bytes()
 	assert plan.gpu_bytes == u64(1998151680) + 58 * u64(76021760)
 	assert plan.attention.kv_bytes == u64(80) << 20 && plan.attention.buffers.len == 10
 	assert plan.gpu_bytes + plan.workspace_bytes() + plan.attention.total_bytes() < memory.available
@@ -455,4 +478,232 @@ fn verify_wide_attention(backend Backend) ! {
 			assert math.abs(actual[j] - score) < 0.001
 		}
 	}
+}
+
+// One slot and three fused experts. Each Q8_0 row has only one nonzero
+// element, with both its bytes and the host-side scale depending on the ID.
+fn fused_cache_weight(name string, rows int, id int) &WeightMatrix {
+	mut packed := []u8{len: rows * q8_block_bytes}
+	for row in 0 .. rows {
+		base := row * q8_block_bytes
+		packed[base + 1] = 0x38 // binary16 0.5
+		packed[base + 2] = u8(id + 1)
+	}
+	return &WeightMatrix{
+		name:   name
+		expert: id
+		kind:   .q8_0
+		rows:   rows
+		cols:   32
+		packed: packed
+		scales: [f32(id + 1) / 4]
+	}
+}
+
+fn fused_cache_experts() []DenseFfn {
+	return []DenseFfn{len: 3, init: DenseFfn{
+		up:   fused_cache_weight('blk.0.ffn_gate_up_exps.weight', 64, index)
+		down: fused_cache_weight('blk.0.ffn_down_exps.weight', 32, index)
+	}}
+}
+
+fn fused_cache_handle(device ProjectionDevice, experts []DenseFfn) !&ProjectorHandle {
+	mut plan := OffloadPlan{ memory: device.device_memory()!, gpu_layers: 1 }
+	plan.experts[0] = true
+	mut matrices := []&WeightMatrix{}
+	for matrix in [experts[0].up, experts[0].down] {
+		plan.add(ProjectionSize{
+			name:           matrix.name
+			rows:           matrix.rows
+			cols:           matrix.cols
+			kind:           matrix.kind
+			experts:        3
+			largest_buffer: u64(matrix.packed.len)
+		})!
+		matrices << matrix
+	}
+	mut handle := &ProjectorHandle{ projector: device, plan: plan, expert_cache: ExpertCache{ dynamic: true } }
+	handle.projector.prepare(&plan, matrices)!
+	return handle
+}
+
+fn verify_dynamic_fused(device ProjectionDevice) ! {
+	ffn := MoeFfn{ experts: fused_cache_experts() }
+	mut handle := fused_cache_handle(device, ffn.experts)!
+	defer { handle.close() }
+	mut cpu := ProjectorHandle{ projector: CpuProjector{} }
+	input := []f32{len: 32, init: f32(1)}
+	c := Config{ experts_used: 1, expert_scale: 1 }
+	for step in 0 .. 84 {
+		// Single misses never trigger a transfer. The hot expert shifts twice.
+		id := if step == 0 {
+			1
+		} else if step < 36 {
+			2
+		} else {
+			0
+		}
+		logits := []f32{len: 3, init: if index == id { f32(3) } else { f32(0) }}
+		expected := ffn.project_experts(input, logits, c, mut cpu)!
+		actual := ffn.project_experts(input, logits, c, mut handle)!
+		for i, value in actual {
+			assert math.abs(value - expected[i]) < 0.0001
+		}
+		if step < 3 {
+			assert handle.expert_cache.stats.replacements == 0
+		}
+		if step == 3 {
+			assert handle.expert_cache.stats.replacements == 1
+		}
+	}
+	stats := handle.expert_cache.stats
+	assert stats.replacements == 2 && stats.uploaded_bytes == 2 * 96 * q8_block_bytes
+	assert stats.gpu_routes + stats.cpu_routes == 84 && stats.gpu_routes > 48
+}
+
+fn test_dynamic_fused_experts_reuse_slots_and_track_workload() ! {
+	mut device := &RecordingDevice{}
+	verify_dynamic_fused(device)!
+	assert device.uploads == 4 && device.closes == 1 && device.allocations == 0
+}
+
+fn test_interrupted_expert_copy_never_exposes_partial_weights() ! {
+	mut device := &RecordingDevice{ fail_at: 2 }
+	experts := fused_cache_experts()
+	mut handle := fused_cache_handle(device, experts)!
+	defer { handle.close() }
+	routes := [ExpertRoute{ id: 2 }]
+	for _ in 0 .. 2 { handle.route_experts(experts, routes)! }
+	handle.route_experts(experts, routes) or {
+		assert err.msg().contains('interrupted upload')
+		assert device.allocations == 2 && device.uploads == 2
+		assert handle.expert_cache.stats.replacements == 0
+		for expert in experts {
+			assert handle.expert_cache.resident(expert.up) == none
+			assert handle.expert_cache.resident(expert.down) == none
+		}
+		// Equivalent to the first FFN projection after resetting a failed context.
+		mut cpu := ProjectorHandle{ projector: CpuProjector{} }
+		x := []f32{len: 32, init: f32(1)}
+		for id in [0, 2] {
+			a := experts[id].project(x, mut handle)!
+			b := experts[id].project(x, mut cpu)!
+			assert a == b
+		}
+		return
+	}
+	assert false, 'injected failure was swallowed'
+}
+
+fn test_dynamic_zero_full_and_rate_limits() {
+	experts := fused_cache_experts()
+	for count in [0, 3] {
+		mut pool := new_expert_pool(experts, count)
+		for _ in 0 .. 50 {
+			if _ := pool.observe([ExpertRoute{ id: 2 }]) {
+				assert false, 'zero/full placement attempted to move an expert'
+			}
+		}
+	}
+	mut pool := new_expert_pool(experts, 1)
+	for i in 1 .. 12 {
+		if _ := pool.observe([ExpertRoute{ id: 1 }, ExpertRoute{ id: 2 }]) {
+			assert i in [3, 7, 11]
+		} else {
+			assert i !in [3, 7, 11]
+		}
+	}
+}
+
+fn verify_dynamic_decode(backend Backend) ! {
+	mut reference := open_model(expert_fixture(), n_gpu_layers: 0)!
+	defer { reference.close() or { panic(err) } }
+	mut cpu := reference.new_context(32)!
+	defer { cpu.close() }
+	mut device := &RecordingDevice{}
+	baseline := reference.offload.candidate(device.device_memory()!, 4, true, [0])!
+	mut model := if backend == .cpu {
+		open_model(expert_fixture(), n_gpu_layers: 0)!
+	} else {
+		open_model(expert_fixture(),
+			backend:              backend
+			n_gpu_layers:         4
+			dynamic_experts:      true
+			gpu_attention:        true
+			max_gpu_weight_bytes: baseline.gpu_bytes
+		)!
+	}
+	defer { model.close() or { panic(err) } }
+	if backend == .cpu {
+		model.offload.pending = &PendingOffload{ device: device, plan: baseline }
+	}
+	mut session := model.new_context(32)!
+	defer { session.close() }
+	if backend == .cpu { session.backend.expert_cache = ExpertCache{ dynamic: true } }
+	plan := session.backend.plan or { return error('missing placement') }
+	assert plan.experts.len == 1 && plan.gpu_bytes == baseline.gpu_bytes
+	allocations := device.allocations
+	prompt := reference.tokenize('ab cab', 32)!
+	mut inputs := prompt.clone()
+	for i in 0 .. 13 {
+		actual := session.decode(inputs)!
+		expected := cpu.decode(inputs)!
+		for j, value in actual {
+			assert math.abs(value - expected[j]) < 0.001
+		}
+		inputs = [if i % 2 == 0 { 17 } else { 1 }]
+	}
+	stats := session.expert_stats()
+	assert stats.gpu_routes + stats.cpu_routes == u64((prompt.len + 12) * 4 * 2)
+	assert stats.gpu_routes > 0 && stats.cpu_routes > 0 && stats.replacements > 0
+	assert stats.uploaded_bytes > 0 && session.backend.expert_cache.by_tensor.len == 12
+	assert cpu.expert_stats().gpu_routes == 0 && cpu.expert_stats().cpu_routes == stats.gpu_routes + stats.cpu_routes
+	snapshot := session.save_state()!
+	expected := cpu.decode([17])!
+	session.reset()!
+	session.decode([2, 2, 2, 2, 2])!
+	session.restore_state(snapshot)!
+	actual := session.decode([17])!
+	for j, value in actual {
+		assert math.abs(value - expected[j]) < 0.001
+	}
+	if backend == .cpu {
+		assert device.allocations == allocations && device.uploads == 3 * session.expert_stats().replacements
+	}
+}
+
+fn test_dynamic_prefill_decode_and_restore() ! {
+	verify_dynamic_decode(.cpu)!
+}
+
+fn test_dynamic_isolation_between_projectors_using_the_same_experts() ! {
+	experts := fused_cache_experts()
+	mut first := fused_cache_handle(&RecordingDevice{}, experts)!
+	defer { first.close() }
+	mut second := fused_cache_handle(&RecordingDevice{}, experts)!
+	defer { second.close() }
+	for _ in 0 .. 5 {
+		first.route_experts(experts, [ExpertRoute{ id: 1 }])!
+		second.route_experts(experts, [ExpertRoute{ id: 2 }])!
+	}
+	assert first.expert_cache.resident(experts[1].down)? == experts[0].down
+	assert second.expert_cache.resident(experts[1].down) == none
+	assert second.expert_cache.resident(experts[2].up)? == experts[0].up
+	assert first.expert_cache.resident(experts[2].up) == none
+	assert experts[0].down.packed[2] == 1
+}
+
+fn test_dynamic_rejects_ambiguous_or_inapplicable_settings() ! {
+	g, mut mappings := read_model_files(expert_fixture(), model_byte_limit)!
+	defer { close_mappings(mut mappings) }
+	for options in [ModelOptions{ dynamic_experts: true, gpu_experts: [1] },
+		ModelOptions{ dynamic_experts: true, cpu_moe: true }] {
+		new_offload_layout(&g, 4, 1, options) or { continue }
+		assert false, 'incompatible placement settings accepted'
+	}
+	new_offload_layout(&Gguf{}, 4, 1, dynamic_experts: true) or {
+		assert err.msg().contains('MoE model')
+		return
+	}
+	assert false, 'dynamic placement accepted for a dense model'
 }

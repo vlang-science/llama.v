@@ -117,12 +117,17 @@ fn test_gpu_attention_and_expert_options() ! {
 	assert explicit.engine.gpu_experts? == [1, 3]
 	auto := parse_options(['-m', 'm', '--n-gpu-layers', 'auto', '--gpu-experts', 'auto'])!
 	assert auto.engine.gpu_experts?.len == 0
+	assert !auto.engine.dynamic_experts
+	dynamic := parse_options(['-m', 'm', '--n-gpu-layers', 'auto', '--gpu-experts', 'dynamic'])!
+	assert dynamic.engine.dynamic_experts && dynamic.engine.gpu_experts == none
 	assert prepare_prompt('hello', 'qwen35moe', true)!.contains('<think>')
 	for item in ['1,1', '-1', '0,', '256', '1a', '', ',3'] {
 		parse_options(['-m', 'm', '--n-gpu-layers', 'auto', '--gpu-experts', item]) or { continue }
 		assert false, 'accepted invalid expert list'
 	}
-	for flags in [['--gpu-attention'], ['--gpu-experts', '1'],
+	for flags in [['--gpu-attention'], ['--gpu-experts', '1'], ['--gpu-experts', 'dynamic'],
+		['--n-gpu-layers', 'auto', '--gpu-experts', 'dynamic', '--cpu-moe'],
+		['--n-gpu-layers', '1', '--gpu-experts', '1', '--gpu-experts', 'dynamic'],
 		['--n-gpu-layers', '0', '--gpu-attention'],
 		['--n-gpu-layers', '1', '--gpu-experts', 'auto', '--cpu-moe']] {
 		mut args := ['-m', 'm']

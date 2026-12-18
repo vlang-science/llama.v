@@ -372,7 +372,7 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 		layout.offload = new_offload_layout(source, c.layers, requested, options)!
 		layout.offload.configure_attention(c, options.gpu_attention)!
 		layout.offload.start(requested, true)!
-	} else if options.gpu_experts != none || options.gpu_attention {
+	} else if options.gpu_experts != none || options.gpu_attention || options.dynamic_experts {
 		return error('--gpu-experts and --gpu-attention require --n-gpu-layers')
 	} else if options.cpu_moe {
 		return error('--cpu-moe requires --n-gpu-layers')

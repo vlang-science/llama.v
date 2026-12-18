@@ -170,6 +170,12 @@ fn (backend &OpenClProjector) allocate(size uint, flags u64, data voidptr) !void
 	return buffer
 }
 
+fn (mut backend OpenClProjector) overwrite_expert(slot &WeightMatrix, data []u8) ! {
+	entry := backend.weights[u64(voidptr(slot))] or { return error('missing OpenCL expert slot') }
+	check_opencl(backend.api.write_buffer(backend.queue, entry.buffer, cl_blocking, 0,
+		uint(data.len), data.data, 0, unsafe { nil }, unsafe { nil }), 'upload expert')!
+}
+
 fn (mut backend OpenClProjector) upload(weight &WeightMatrix) !voidptr {
 	key := u64(voidptr(weight))
 	if entry := backend.weights[key] {

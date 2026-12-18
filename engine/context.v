@@ -9,6 +9,7 @@ pub mut:
 	cpu_moe      bool
 	// Empty selects a balanced automatic budget. Non-empty IDs are zero based.
 	gpu_experts              ?[]int
+	dynamic_experts          bool
 	gpu_attention            bool
 	max_model_bytes          u64 = model_byte_limit
 	max_decoded_weight_bytes u64 = f32_weight_byte_limit

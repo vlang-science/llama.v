@@ -110,6 +110,13 @@ fn (api &CudaApi) vector_buffer(mut buffers map[int]u64, count int) !u64 {
 	return address
 }
 
+fn (mut backend CudaProjector) overwrite_expert(slot &WeightMatrix, data []u8) ! {
+	address := backend.weights[u64(voidptr(slot))] or { return error('missing CUDA expert slot') }
+	backend.api.check(backend.api.context_push(backend.context), 'attach context')!
+	defer { backend.detach() }
+	backend.api.check(backend.api.copy_to_device(address, data.data, uint(data.len)), 'upload expert')!
+}
+
 fn (mut backend CudaProjector) upload(weight &WeightMatrix) !u64 {
 	key := u64(voidptr(weight))
 	if address := backend.weights[key] {
