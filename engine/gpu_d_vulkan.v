@@ -76,10 +76,10 @@ fn (mut backend VulkanProjector) prepare(plan &OffloadPlan, matrices []&WeightMa
 	if plan.attention.buffers.len > 0 {
 		device := backend.anchor.data.data.device
 		backend.attention_pipeline = create_packed_pipeline(device, unsafe { vulkan_attention.data().vbytes(vulkan_attention.len) })!
-		backend.attention_x = device.buffer(vulkan.DeviceSize(plan.attention.input_size * sizeof(f32)))!
+		backend.attention_x = device.buffer(vulkan.DeviceSize(plan.attention.input_size * sizeof(u32)))!
 		backend.attention_y = device.buffer(vulkan.DeviceSize(plan.attention.output_size * sizeof(f32)))!
 		for name, words in plan.attention.buffers {
-			backend.gpu_kv[name] = device.buffer(vulkan.DeviceSize(words * sizeof(f32)))!
+			backend.gpu_kv[name] = device.buffer(vulkan.DeviceSize(words * sizeof(u32)))!
 		}
 	}
 	for length, _ in plan.inputs {
@@ -154,9 +154,9 @@ fn (mut backend VulkanProjector) output_buffer(rows int) !&vtl.VulkanTensor[f32]
 fn (mut backend VulkanProjector) run_attention(call &AttentionCall) ![]f32 {
 	kv := backend.gpu_kv[call.name] or { return error('missing Vulkan KV buffer') }
 	if call.restore.len > 0 {
-		kv.load(unsafe { call.restore.data.vbytes(call.restore.len * int(sizeof(f32))) })!
+		kv.load(unsafe { call.restore.data.vbytes(call.restore.len * int(sizeof(u32))) })!
 	}
-	backend.attention_x.load(unsafe { call.input.data.vbytes(call.input.len * int(sizeof(f32))) })!
+	backend.attention_x.load(unsafe { call.input.data.vbytes(call.input.len * int(sizeof(u32))) })!
 	pipeline := backend.attention_pipeline
 	pipeline.update_buffer(0, kv)!
 	pipeline.update_buffer(1, backend.attention_x)!

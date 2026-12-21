@@ -368,6 +368,9 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 	lora_budget := source.check_weight_budget(budget_options)!
 	mut layout := source.with_weight_scales()!
 	c := read_config(&layout, architecture)!
+	if options.gpu_kv_type != none && !options.gpu_attention {
+		return error('--gpu-kv-type requires --gpu-attention')
+	}
 	if requested := options.n_gpu_layers {
 		layout.offload = new_offload_layout(source, c.layers, requested, options)!
 		layout.offload.configure_attention(c, options.gpu_attention)!

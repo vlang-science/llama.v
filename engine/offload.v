@@ -68,6 +68,7 @@ struct OffloadLayout {
 	cpu_experts  bool
 	expert_count int
 	selected     ?[]int
+	kv_type      GpuKvType
 mut:
 	attention_shapes map[string]AttentionShape
 	positions        int
@@ -178,6 +179,7 @@ fn new_offload_layout(g &Gguf, layers int, requested int, options ModelOptions) 
 	}
 	return &OffloadLayout{
 		selected:     selected
+		kv_type:      options.gpu_kv_type or { GpuKvType.fp32 }
 		expert_count: expert_count
 		expert_limit: expert_count
 		backend:      if options.backend == .cpu && requested != 0 { .gpu } else { options.backend }
@@ -279,7 +281,7 @@ fn (plan &OffloadPlan) check_fit(budget u64) ! {
 }
 
 fn (layout &OffloadLayout) candidate(memory DeviceMemory, count int, include_output bool, ids []int) !OffloadPlan {
-	mut plan := OffloadPlan{ memory: memory, gpu_layers: count }
+	mut plan := OffloadPlan{ memory: memory, gpu_layers: count, attention: AttentionPlan{ kv_type: layout.kv_type } }
 	for id in ids { plan.experts[id] = true }
 	for block in layout.blocks[layout.blocks.len - count..] {
 		for projection in block {
@@ -478,7 +480,7 @@ fn (layout &OffloadLayout) report(arch string, plan &OffloadPlan, cache_bytes u6
 	eprintln('KV cache + recurrent state (CPU): ${offload_mib(cache_bytes)}')
 	eprintln('Compute buffers (GPU, estimated): ${offload_mib(plan.workspace_bytes())}')
 	if plan.attention.buffers.len > 0 {
-		eprintln('GPU attention: ${plan.attention.buffers.len} layers, KV cache: ${offload_mib(plan.attention.kv_bytes)}, workspace: ${offload_mib(plan.attention.workspace_bytes())}')
+		eprintln('GPU attention: ${plan.attention.buffers.len} layers, KV cache: ${offload_mib(plan.attention.kv_bytes)} (${plan.attention.kv_type.label()}), workspace: ${offload_mib(plan.attention.workspace_bytes())}')
 	}
 	if layout.expert_count > 0 && !layout.cpu_experts {
 		eprintln('GPU experts per offloaded MoE layer: ${plan.experts.len}/${layout.expert_count}')

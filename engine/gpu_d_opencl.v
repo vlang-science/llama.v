@@ -122,10 +122,10 @@ fn (mut backend OpenClProjector) prepare(plan &OffloadPlan, matrices []&WeightMa
 		if limit < attention_lanes {
 			return error('OpenCL attention requires 64 threads per group')
 		}
-		backend.attention_x = backend.allocate(uint(plan.attention.input_size) * sizeof(f32), cl_mem_read_only, unsafe { nil })!
+		backend.attention_x = backend.allocate(uint(plan.attention.input_size) * sizeof(u32), cl_mem_read_only, unsafe { nil })!
 		backend.attention_y = backend.allocate(uint(plan.attention.output_size) * sizeof(f32), cl_mem_write_only, unsafe { nil })!
 		for name, words in plan.attention.buffers {
-			backend.gpu_kv[name] = backend.allocate(uint(words) * sizeof(f32), cl_mem_read_write, unsafe { nil })!
+			backend.gpu_kv[name] = backend.allocate(uint(words) * sizeof(u32), cl_mem_read_write, unsafe { nil })!
 		}
 	}
 	backend.reserve(mut backend.input, max_vector_bytes(plan.inputs), cl_mem_read_only)!
@@ -257,10 +257,10 @@ fn (mut backend OpenClProjector) run_attention(call &AttentionCall) ![]f32 {
 	api := backend.api
 	kv := backend.gpu_kv[call.name] or { return error('missing OpenCL KV buffer') }
 	if call.restore.len > 0 {
-		check_opencl(api.write_buffer(backend.queue, kv, cl_blocking, 0, uint(call.restore.len) * sizeof(f32), call.restore.data, 0, unsafe { nil }, unsafe { nil }), 'restore KV')!
+		check_opencl(api.write_buffer(backend.queue, kv, cl_blocking, 0, uint(call.restore.len) * sizeof(u32), call.restore.data, 0, unsafe { nil }, unsafe { nil }), 'restore KV')!
 	}
 	x, y := backend.attention_x, backend.attention_y
-	check_opencl(api.write_buffer(backend.queue, x, cl_blocking, 0, uint(call.input.len) * sizeof(f32), call.input.data, 0, unsafe { nil }, unsafe { nil }), 'upload QKV')!
+	check_opencl(api.write_buffer(backend.queue, x, cl_blocking, 0, uint(call.input.len) * sizeof(u32), call.input.data, 0, unsafe { nil }, unsafe { nil }), 'upload QKV')!
 	for i, buffer in [&kv, &x, &y] {
 		check_opencl(api.set_kernel_arg(backend.attention_kernel, u32(i), sizeof(voidptr), buffer), 'bind attention buffer')!
 	}

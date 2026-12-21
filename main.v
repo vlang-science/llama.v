@@ -41,6 +41,7 @@ const usage = 'Usage: llama-v -m MODEL.gguf [options]
       --n-gpu-layers N  Offload projections in the last N blocks (0 = CPU, auto = fit device memory)
       --gpu-experts IDS  MoE placement per GPU layer (auto, dynamic, or IDs such as 0,3,7)
       --gpu-attention    Run causal attention with a persistent GPU KV cache
+      --gpu-kv-type TYPE GPU KV storage with --gpu-attention (f32, f16 or q8_0, default f32)
       --cpu-moe         Keep routed expert weights on CPU with --n-gpu-layers
       --model-draft PATH       Draft GGUF for speculative decoding
       --spec-type MODE         draft-simple, ngram-simple, ngram-map-k, ngram-map-k4v, ngram-mod, ngram-cache, or none
@@ -183,7 +184,7 @@ fn parse_options(args []string) !Options {
 			'-j', '--json-schema', '-jf', '--json-schema-file',
 			'--pooling', '--embd-normalize', '--lora', '--lora-scaled', '--control-vector',
 			'--control-vector-scaled',
-			'--backend', '--n-gpu-layers', '--gpu-experts', '--model-draft', '-md',
+			'--backend', '--n-gpu-layers', '--gpu-experts', '--gpu-kv-type', '--model-draft', '-md',
 			'--spec-draft-model',
 			'--spec-draft-n-max',
 			'--spec-draft-n-min', '--spec-draft-p-min', '--draft-p-min', '--spec-type',
@@ -235,6 +236,12 @@ fn parse_options(args []string) !Options {
 					'--backend' {
 						opts.engine.backend = engine.parse_backend(value)!
 						explicit_cpu = opts.engine.backend == .cpu
+					}
+					'--gpu-kv-type' {
+						if opts.engine.gpu_kv_type != none {
+							return error('specify --gpu-kv-type only once')
+						}
+						opts.engine.gpu_kv_type = engine.parse_gpu_kv_type(value)!
 					}
 					'--gpu-experts' {
 						if opts.engine.dynamic_experts || opts.engine.gpu_experts != none {
@@ -376,6 +383,9 @@ fn parse_options(args []string) !Options {
 	}
 	if opts.model == '' {
 		return error('specify a model with --model')
+	}
+	if opts.engine.gpu_kv_type != none && !opts.engine.gpu_attention {
+		return error('--gpu-kv-type requires --gpu-attention')
 	}
 	has_experts := opts.engine.dynamic_experts || opts.engine.gpu_experts != none
 	if has_experts && opts.engine.cpu_moe {

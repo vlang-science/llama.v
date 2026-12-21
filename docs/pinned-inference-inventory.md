@@ -39,7 +39,7 @@ V has inference layouts for 39 of 183 model architectures. Multimodal projector 
 | `qwen2` | [Qwen2.5-Coder Q4_0 completion](../tests/reference/infill-coder.json) |
 | `qwen3` | [Qwen3-0.6B and DeepSeek distill smoke tests](engine-parity.md) |
 | `qwen35` | [Qwen3.5-0.8B Q4_0](../tests/reference/qwen35.json) |
-| `qwen35moe` | [Synthetic F32 text decoder replay](../tests/reference/text-models/qwen35moe.json), [35B-A3B placement test](engine-parity.md#expert-placement-and-device-attention) |
+| `qwen35moe` | [Synthetic F32 text decoder replay](../tests/reference/text-models/qwen35moe.json), [35B-A3B UD-Q2_K_XL text replay](../tests/reference/qwen35moe-35b.json), [Q4_K_M placement test](engine-parity.md#expert-placement-and-device-attention) |
 | `qwen3moe` | [Loggenix MoE Q8_0](../tests/reference/moe.json), [TQ1_0](../tests/reference/moe-tq1-0.json), [TQ2_0](../tests/reference/moe-tq2-0.json) |
 | `qwen3vl` | [Qwen3-VL-2B images](../tests/reference/qwen3vl-vision.json), [Qwen3-ASR-0.6B WAV transcription](../tests/reference/audio.json), [48 kHz WAV transcription](../tests/reference/audio-resampled.json), [FLAC decoding and transcription](engine-parity.md#native-flac), [WAV ADPCM transcription](../tests/reference/audio-adpcm.json), [MP3 transcription](../tests/reference/audio-mp3.json), [MPEG Audio Layer I and II transcription](../tests/reference/audio-mpeg.json) |
 | `seed_oss` | [F32 decoder replay](../tests/reference/text-models/seed_oss.json) |

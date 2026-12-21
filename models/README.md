@@ -277,9 +277,28 @@ printf '%s  %s\n' '3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494
   -p $'<|im_start|>user\n2+2=?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n'
 ```
 
-This example caps weights at 6 GiB on an 8 GiB device. Available memory can reduce placement further. Of the eight experts selected per layer, the CPU runs those outside the GPU set. The planner was tested against the published shapes and numerical checks used a small model. Full-weight generation on an RTX 5050 remains unverified. [Test coverage](../docs/engine-parity.md#expert-placement-and-device-attention)
+This example caps weights at 6 GiB on an 8 GiB device. Available memory can reduce placement further. Of the eight experts selected per layer, the CPU runs those outside the GPU set. For Q4_K_M, we tested placement using the published tensor shapes. Full-weight generation on an RTX 5050 remains unverified. [Test coverage](../docs/engine-parity.md#expert-placement-and-device-attention)
 
 To try adaptive placement, change `--gpu-experts auto` to `--gpu-experts dynamic` in the command above. Both start with the same GPU memory budget. Each layer can replace a resident expert with a more frequently selected one. The router still selects eight experts. Check the replacement count and MiB transferred on stderr. A layer with zero or all experts on the GPU needs no replacements.
+
+With `--gpu-attention`, add `--gpu-kv-type f16` or `--gpu-kv-type q8_0` for longer contexts. At a capacity of 2,048 tokens, the ten full-attention layers need 80 MiB for F32 KV, 40 MiB for F16 or 21.25 MiB for Q8_0 on the GPU. Short CLI requests allocate fewer rows. The host still stores F32 KV and recurrent state. Compact formats can change the answer.
+
+The **UD-Q2_K_XL** variant is a smaller download (12.16 GB). The Metal example below caps GPU weights at 2 GiB. Compare the three KV formats by changing `q8_0` to `f16` or `f32` while keeping the same GGUF and prompt.
+
+```bash
+revision=bc014a17be43adabd7066b7a86075ff935c6a4e2
+file=Qwen3.5-35B-A3B-UD-Q2_K_XL.gguf
+curl -fL "https://huggingface.co/unsloth/Qwen3.5-35B-A3B-GGUF/resolve/$revision/$file" \
+  -o "models/$file" &&
+printf '%s  %s\n' '855b8d11f4b52e7ea4b9eeea2fbe3555c4d96d5b7b74702b6144810db3e77270' "models/$file" |
+  shasum -a 256 -c - &&
+./llama-v -m "models/$file" --backend metal --n-gpu-layers auto \
+  --gpu-experts dynamic --gpu-attention --gpu-kv-type q8_0 \
+  --gpu-budget-mib 2048 --cache-budget-mib 256 -c 2048 -n 8 --temp 0 \
+  -p $'<|im_start|>user\n2+2=?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n'
+```
+
+With the full UD-Q2_K_XL weights on Apple M4, CPU and all three Metal KV formats matched the [first eight greedy tokens](../docs/engine-parity.md#expert-placement-and-device-attention) from the pinned llama.cpp build. The 2 GiB cap applies to GPU weights. Allow memory for the complete mapped model and work buffers on this unified-memory device.
 
 ### Gemma 4 26B-A4B Instruct MoE
 

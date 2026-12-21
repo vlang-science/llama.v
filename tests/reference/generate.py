@@ -121,6 +121,8 @@ CASES = [
      "Once upon a time", 32),
     ("qwen35", "Qwen3.5-0.8B-Q4_0.gguf", "444406ddd926550c724ec18d5120a9d40ded44908a063b0e66e9a7e5464c652c",
      "<|im_start|>user\nこんにちは<|im_end|>\n<|im_start|>assistant\n<think>\n", 256),
+    ("qwen35moe-35b", "Qwen3.5-35B-A3B-UD-Q2_K_XL.gguf", "855b8d11f4b52e7ea4b9eeea2fbe3555c4d96d5b7b74702b6144810db3e77270",
+     "<|im_start|>user\n2+2=?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", 2048),
     ("moe", "loggenix-moe-0.12B-A0.08B-v2.Q8_0.gguf", "3da69512d5b11ac8842a1393ef1db7e9172e2e5b6b8a0cb1eb5e977f9f44c1b4",
      MOE_PROMPT, 256),
     ("moe-tq1-0", "loggenix-moe-tq1_0.gguf", "2082ee6f0181a3ef469da7bcf173649a5e47d1860db8e01d89cb43b4b2b1e000",
@@ -938,13 +940,13 @@ def main():
                 parser.error(f"unexpected SHA-256 for {model}")
             portable = name.startswith(("bitnet-", "smollm-iq1-", "smollm-iq2-", "smollm-iq3-"))
             frames = 10 if name.startswith("phi3-mini") else 6 if portable else {
-                "stories": 8, "stories-q4-1": 8, "stories-q5-1": 8, "llama32": 6,
+                "qwen35moe-35b": 8, "stories": 8, "stories-q4-1": 8, "stories-q5-1": 8, "llama32": 6,
                 "gpt2-tq1-0": 6, "gpt2-tq2-0": 6, "gemma-2b-it": 8,
                 "gemma2-2b": 8, "gemma2-2b-swa8": 8, "gemma3-270m-swa": 2,
                 "gemma4-e2b": 8, "gemma4-e2b-swa": 2, "gemma4-moe-tiny": 6, "gemma4-moe-26b": 6,
             }.get(name, 4)
             command = [probe, model, prompt, str(context), str(frames)]
-            if portable or name == "pythia-14m" or name.startswith(("gemma-", "gemma2-", "gemma4-")):
+            if portable or name in ("pythia-14m", "qwen35moe-35b") or name.startswith(("gemma-", "gemma2-", "gemma4-")):
                 command.append("portable")
             result = json.loads(subprocess.check_output(command))
             payload = dict(reference=REFERENCE, file=file, sha256=sha256, prompt=prompt, context=context, **result)

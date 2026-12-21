@@ -136,3 +136,20 @@ fn test_gpu_attention_and_expert_options() ! {
 		assert false, 'accepted conflicting placement options'
 	}
 }
+
+fn test_gpu_cache_storage_flags() ! {
+	for i, name in ['f32', 'f16', 'q8_0'] {
+		opts := parse_options(['-m', 'm', '--gpu-kv-type', name, '--n-gpu-layers', 'auto',
+			'--gpu-attention'])!
+		assert int(opts.engine.gpu_kv_type?) == i
+	}
+	opts := parse_options(['-m', 'm', '--n-gpu-layers', '1', '--gpu-attention'])!
+	assert opts.engine.gpu_kv_type == none
+	for flags in [['--gpu-kv-type', 'f16'], ['--gpu-attention', '--gpu-kv-type', 'int4'],
+		['--gpu-attention', '--gpu-kv-type', 'f16', '--gpu-kv-type', 'f32']] {
+		mut args := ['-m', 'm', '--n-gpu-layers', 'auto']
+		args << flags
+		parse_options(args) or { continue }
+		assert false, 'invalid GPU KV options accepted'
+	}
+}
