@@ -82,10 +82,10 @@ fn (mut backend CudaProjector) prepare(plan &OffloadPlan, matrices []&WeightMatr
 	defer { backend.detach() }
 	if plan.attention.buffers.len > 0 {
 		backend.api.check(backend.api.module_get_function(&backend.attention_kernel, backend.module_handle, c'llamav_attention'), 'load attention kernel')!
-		backend.attention_x = backend.api.allocate(uint(plan.attention.input_size) * sizeof(f32))!
+		backend.attention_x = backend.api.allocate(uint(plan.attention.input_size) * sizeof(u32))!
 		backend.attention_y = backend.api.allocate(uint(plan.attention.output_size) * sizeof(f32))!
 		for name, words in plan.attention.buffers {
-			backend.gpu_kv[name] = backend.api.allocate(uint(words) * sizeof(f32))!
+			backend.gpu_kv[name] = backend.api.allocate(uint(words) * sizeof(u32))!
 		}
 	}
 	for length, _ in plan.inputs {
@@ -180,10 +180,10 @@ fn (mut backend CudaProjector) run_attention(call &AttentionCall) ![]f32 {
 	defer { backend.detach() }
 	kv := backend.gpu_kv[call.name] or { return error('missing CUDA KV buffer') }
 	if call.restore.len > 0 {
-		api.check(api.copy_to_device(kv, call.restore.data, uint(call.restore.len) * sizeof(f32)), 'restore KV')!
+		api.check(api.copy_to_device(kv, call.restore.data, uint(call.restore.len) * sizeof(u32)), 'restore KV')!
 	}
 	x, y := backend.attention_x, backend.attention_y
-	api.check(api.copy_to_device(x, call.input.data, uint(call.input.len) * sizeof(f32)), 'upload QKV')!
+	api.check(api.copy_to_device(x, call.input.data, uint(call.input.len) * sizeof(u32)), 'upload QKV')!
 	mut args := [voidptr(&kv), voidptr(&x), voidptr(&y)]!
 	api.check(api.launch(backend.attention_kernel, u32(call.heads), 1, 1, attention_lanes, 1, 1, 0, unsafe { nil }, &args[0], unsafe { nil }), 'launch attention')!
 	output := []f32{len: call.output_size}

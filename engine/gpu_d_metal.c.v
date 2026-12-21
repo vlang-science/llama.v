@@ -207,10 +207,10 @@ fn (mut backend MetalProjector) prepare(plan &OffloadPlan, matrices []&WeightMat
 		if isnil(backend.attention_pipeline) {
 			return metal_error('create attention pipeline', reason)
 		}
-		backend.attention_x = backend.allocate(uint(plan.attention.input_size) * sizeof(f32))!
+		backend.attention_x = backend.allocate(uint(plan.attention.input_size) * sizeof(u32))!
 		backend.attention_y = backend.allocate(uint(plan.attention.output_size) * sizeof(f32))!
 		for name, words in plan.attention.buffers {
-			backend.gpu_kv[name] = backend.allocate(uint(words) * sizeof(f32))!
+			backend.gpu_kv[name] = backend.allocate(uint(words) * sizeof(u32))!
 		}
 	}
 	backend.input.reserve(backend, max_vector_bytes(plan.inputs))!
@@ -329,9 +329,9 @@ fn (mut backend MetalProjector) run_attention(call &AttentionCall) ![]f32 {
 	defer { metal_send(pool, c'drain') }
 	kv := backend.gpu_kv[call.name] or { return error('missing Metal KV buffer') }
 	if call.restore.len > 0 {
-		unsafe { C.memcpy(metal_object(kv, c'contents'), call.restore.data, uint(call.restore.len) * sizeof(f32)) }
+		unsafe { C.memcpy(metal_object(kv, c'contents'), call.restore.data, uint(call.restore.len) * sizeof(u32)) }
 	}
-	unsafe { C.memcpy(metal_object(backend.attention_x, c'contents'), call.input.data, uint(call.input.len) * sizeof(f32)) }
+	unsafe { C.memcpy(metal_object(backend.attention_x, c'contents'), call.input.data, uint(call.input.len) * sizeof(u32)) }
 	backend.dispatch_metal(backend.attention_pipeline, kv, backend.attention_x, backend.attention_y, uint(call.heads), attention_lanes, unsafe { nil })!
 	output := []f32{len: call.output_size}
 	unsafe { C.memcpy(output.data, metal_object(backend.attention_y, c'contents'), uint(output.len) * sizeof(f32)) }

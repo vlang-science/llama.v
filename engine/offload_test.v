@@ -195,7 +195,12 @@ fn test_offload_hardware_logits_and_context_reuse() ! {
 		verify_expert_attention(backend)!
 		verify_dynamic_decode(backend)!
 		verify_dynamic_fused(new_projector(backend)!)!
-		verify_wide_attention(backend)!
+		verify_wide_attention(backend, .fp32, 256)!
+		for kind in [GpuKvType.fp16, .q8_0] {
+			verify_wide_attention(backend, kind, 256)!
+			verify_wide_attention(backend, kind, 35)!
+			verify_compact_snapshot(backend, kind)!
+		}
 		for count in [2, 5, -1] {
 			verify_device_logits(backend, count, false)!
 			verify_device_logits(backend, count, true)!
@@ -441,6 +446,29 @@ fn test_35b_moe_on_an_eight_gib_device() ! {
 	assert plan.gpu_bytes == u64(1998151680) + 58 * u64(76021760)
 	assert plan.attention.kv_bytes == u64(80) << 20 && plan.attention.buffers.len == 10
 	assert plan.gpu_bytes + plan.workspace_bytes() + plan.attention.total_bytes() < memory.available
+	for kind in [GpuKvType.fp16, .q8_0] {
+		mut compact := new_offload_layout(&g, 40, -1,
+			dynamic_experts:      true
+			gpu_attention:        true
+			gpu_kv_type:          kind
+			max_gpu_weight_bytes: u64(6) << 30
+		)!
+		compact.configure_attention(c, true)!
+		compact.positions = 2048
+		short := compact.fit(memory, -1, true)!
+		assert short.attention.kv_type == kind
+		assert short.experts.len == 58 && short.gpu_bytes == plan.gpu_bytes
+		expected_bytes := if kind == .fp16 { u64(40) << 20 } else { u64(21760) << 10 }
+		assert short.attention.kv_bytes == expected_bytes
+		compact.positions = 32768
+		long := compact.fit(memory, -1, true)!
+		assert long.attention.kv_bytes == 16 * expected_bytes
+		assert long.gpu_layers == 40 && long.experts.len == 58
+	}
+	layout.positions = 32768
+	f32_long := layout.fit(memory, -1, true)!
+	assert f32_long.attention.kv_bytes == u64(1280) << 20 && f32_long.experts.len == 49
+	layout.positions = 2048
 	tight := layout.fit(DeviceMemory{ ...memory, available: u64(3) << 30 }, -1, true)!
 	assert tight.gpu_layers == 40 && tight.experts.len < plan.experts.len
 	layout.positions = 8192
@@ -450,16 +478,17 @@ fn test_35b_moe_on_an_eight_gib_device() ! {
 
 // Exercise the 35B-A3B head dimensions with nonzero inputs. The final row
 // also checks masking, scaling and a stable softmax on high magnitude scores.
-fn verify_wide_attention(backend Backend) ! {
-	c := Config{ heads: 16, kv_heads: 2, head_size: 256, q_size: 4096, kv_size: 512 }
+fn verify_wide_attention(backend Backend, kind GpuKvType, width int) ! {
+	c := Config{ heads: 16, kv_heads: 2, head_size: width, q_size: 16 * width, kv_size: 2 * width }
 	name := 'blk.3.attn_output.weight'
 	mut device := new_projector(backend)!
 	defer { device.close() }
-	mut plan := OffloadPlan{ memory: device.device_memory()! }
+	mut plan := OffloadPlan{ memory: device.device_memory()!, attention: AttentionPlan{ kv_type: kind } }
 	plan.attention.add(name, AttentionShape{ query: c.q_size, kv: c.kv_size, heads: c.heads }, 9, plan.memory)!
 	device.prepare(&plan, [])!
 	mut handle := ProjectorHandle{ projector: device }
 	mut cache := KvCache{ keys: []f32{len: 9 * c.kv_size}, values: []f32{len: 9 * c.kv_size} }
+	mut rounded := KvCache{ keys: cache.keys.clone(), values: cache.values.clone() }
 	for position in 0 .. 9 {
 		for i in 0 .. c.kv_size {
 			k := position * c.kv_size + i
@@ -472,11 +501,62 @@ fn verify_wide_attention(backend Backend) ! {
 			f32(1)
 		}}
 		window := if position > 4 { 3 } else { 0 }
-		expected := attend_dense_cache(query, c, position, position + 1, 0, window, &cache)
+		for head in 0 .. c.kv_heads {
+			start := position * c.kv_size + head * width
+			end := start + width
+			copy(mut rounded.keys[start..end], reference_kv_head(kind, cache.keys[start..end])!)
+			copy(mut rounded.values[start..end], reference_kv_head(kind, cache.values[start..end])!)
+		}
+		expected := attend_dense_cache(query, c, position, position + 1, 0, window, &rounded)
 		actual := handle.device_attention(name, query, c, position, 0, window, &cache, &plan.attention)!
 		for j, score in expected {
 			assert math.abs(actual[j] - score) < 0.001
 		}
+	}
+}
+
+// Use the separate projection quantizer to check the packed GPU path.
+fn reference_kv_head(kind GpuKvType, values []f32) ![]f32 {
+	match kind {
+		.fp32 { return values.clone() }
+		.fp16 { return values.map(half_to_float(float_to_half(it))) }
+		.q8_0 {
+			mut padded := []f32{len: ((values.len + 31) / 32) * 32}
+			copy(mut padded, values)
+			q := quantize_q8_0_activations(padded) or { return error('invalid reference input') }
+			return []f32{len: values.len, init: f32(q.quants[index]) * q.scales[index / 32]}
+		}
+	}
+}
+
+fn verify_compact_snapshot(backend Backend, kind GpuKvType) ! {
+	mut model := open_model(expert_fixture(),
+		backend:       backend
+		n_gpu_layers:  4
+		gpu_attention: true
+		gpu_kv_type:   kind
+		gpu_experts:   [1, 3]
+	)!
+	defer { model.close() or { panic(err) } }
+	mut session := model.new_context(32)!
+	defer { session.close() }
+	plan := session.backend.plan or { return error('missing offload plan') }
+	assert plan.attention.kv_type == kind && plan.attention.buffers.len == 1
+	prompt := model.tokenize('ab cab', 32)!
+	mut logits := session.decode(prompt)!
+	assert session.backend.gpu_rows['blk.3.attn_output.weight'] == prompt.len
+	snapshot := session.save_state()!
+	for id in [17, 1, 17, 1, 0] {
+		chosen := sample(mut logits, 0)!
+		assert chosen == id
+		logits = session.decode([id])!
+	}
+	session.reset()!
+	session.decode([1, 2, 3, 4, 5, 6, 7])!
+	session.restore_state(snapshot)!
+	replay := session.decode([17, 1, 17, 1, 0])!
+	for j, value in replay {
+		assert math.abs(value - logits[j]) < 0.0001
 	}
 }
 

@@ -11,6 +11,7 @@ pub mut:
 	gpu_experts              ?[]int
 	dynamic_experts          bool
 	gpu_attention            bool
+	gpu_kv_type              ?GpuKvType
 	max_model_bytes          u64 = model_byte_limit
 	max_decoded_weight_bytes u64 = f32_weight_byte_limit
 	max_gpu_weight_bytes     u64 = model_byte_limit

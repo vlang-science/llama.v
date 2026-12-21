@@ -189,13 +189,16 @@ For a model larger than available VRAM, start with `--n-gpu-layers auto` on a GP
 | `--gpu-experts auto` | Fit the same number of experts in each offloaded MoE layer, starting with ID 0. |
 | `--gpu-experts dynamic` | Start with the same budget as `auto` and reuse GPU slots for experts recently selected more often in each layer. |
 | `--gpu-experts 0,3,7` | Place just those routed IDs on GPU in each offloaded layer. The router still selects its normal top-k. |
-| `--gpu-attention` | Run causal attention and maintain a persistent F32 KV cache on GPU for offloaded full-attention layers. |
+| `--gpu-attention` | Run causal attention and keep the KV cache on GPU for offloaded full-attention layers. |
+| `--gpu-kv-type TYPE` | Choose `f32` (default), `f16` or `q8_0` for both keys and values. Requires `--gpu-attention`. |
 | `--cpu-moe` | With layer placement, run routed experts on CPU. The router projection follows the block. |
 | `--gpu-budget-mib N` | Cap GPU weights in MiB. Device workspace and headroom also have to fit in available memory. |
 
 A positive count or `auto` selects the first compiled GPU backend when no backend is specified. Omitting `--n-gpu-layers` keeps the existing backend behavior. In V, pass `backend: .cuda, n_gpu_layers: -1` to `engine.open_model` for automatic placement. Use `cpu_moe: true` to keep routed experts in RAM.
 
-Use these options with a positive layer count or `auto`. Choose one of `--gpu-experts` and `--cpu-moe` for MoE. An empty `gpu_experts: []int{}` enables automatic placement in V. Set `gpu_attention: true` for a single causal context. The CPU keeps a KV mirror for snapshots. Multi-sequence batch contexts still use host attention and require omitting `--gpu-attention`.
+Use these options with a positive layer count or `auto`. Choose one of `--gpu-experts` and `--cpu-moe` for MoE. An empty `gpu_experts: []int{}` enables automatic placement in V. Set `gpu_attention: true` for a single causal context. Multi-sequence batch contexts still use host attention and require omitting `--gpu-attention`.
+
+For a smaller GPU cache, add `--gpu-attention --gpu-kv-type f16` or `--gpu-attention --gpu-kv-type q8_0`. In V, set `gpu_kv_type: .fp16` or `.q8_0` with `gpu_attention: true`. F16 halves the GPU KV storage. Q8_0 uses about 27% of F32 for head widths divisible by 32. Both can change the generated tokens. The CPU keeps an F32 copy for snapshots, so the host cache budget stays the same.
 
 For adaptive placement in V, set `dynamic_experts: true` and leave `gpu_experts` unset. With `--gpu-experts`, the CLI prints CPU and GPU route counts, completed replacements and their transfer volume to stderr. The same counters are available from `context.expert_stats()`. Compare `auto` and `dynamic` with the same prompt and budget. Repeated routes can benefit, while frequent uploads can increase latency.
 

@@ -17,11 +17,13 @@ struct AttentionShape {
 }
 
 struct AttentionPlan {
+	kv_type GpuKvType
 mut:
-	buffers     map[string]int
-	kv_bytes    u64
-	input_size  int
-	output_size int
+	full_restore bool
+	buffers      map[string]int
+	kv_bytes     u64
+	input_size   int
+	output_size  int
 }
 
 fn (mut layout OffloadLayout) configure_attention(c Config, enabled bool) ! {
@@ -48,18 +50,21 @@ fn (mut layout OffloadLayout) configure_attention(c Config, enabled bool) ! {
 // their existing DeltaNet state. The input and output are shared by all layers.
 fn (mut plan AttentionPlan) add(name string, shape AttentionShape, positions int, memory DeviceMemory) ! {
 	if positions == 0 { return }
-	bytes := u64(positions) * 2 * shape.kv * sizeof(f32)
+	width := shape.query / shape.heads
+	row_words := plan.kv_type.head_words(width) * (shape.kv / width)
+	bytes := u64(positions) * row_words * sizeof(u32)
 	if bytes > memory.max_buffer || bytes > max_int || (memory.backend == .vulkan && bytes > packed_buffer_limit) {
 		return error('GPU KV buffer for ${name} requires ${bytes} bytes, reduce --ctx-size')
 	}
-	plan.buffers[name] = int(bytes / sizeof(f32))
+	plan.full_restore = memory.backend == .vulkan
+	plan.buffers[name] = int(bytes / sizeof(u32))
 	plan.kv_bytes += bytes
-	plan.input_size = math.max(plan.input_size, attention_header + shape.heads + shape.query + 2 * shape.kv)
+	plan.input_size = math.max(plan.input_size, attention_header + shape.heads + shape.query + row_words)
 	plan.output_size = math.max(plan.output_size, shape.query)
 }
 
 fn (plan &AttentionPlan) workspace_bytes() u64 {
-	return (u64(plan.input_size) + u64(plan.output_size)) * sizeof(f32)
+	return u64(plan.input_size) * sizeof(u32) + u64(plan.output_size) * sizeof(f32)
 }
 
 fn (plan &AttentionPlan) total_bytes() u64 {
@@ -69,9 +74,9 @@ fn (plan &AttentionPlan) total_bytes() u64 {
 struct AttentionCall {
 	name        string
 	heads       int
-	input       []f32
+	input       []u32
 	output_size int
-	restore     []f32
+	restore     []u32
 }
 
 fn causal_attention_scale(c Config) f32 {
@@ -87,26 +92,30 @@ fn causal_attention_scale(c Config) f32 {
 // skipped query) repopulates the prefix once. Rollback overwrites the suffix.
 fn (mut handle ProjectorHandle) device_attention(name string, query []f32, c Config, position int, base int, window int, cache &KvCache, plan &AttentionPlan) ![]f32 {
 	words := plan.buffers[name]
-	if position < 0 || position >= words / (2 * c.kv_size) || query.len != c.q_size {
+	row_words := plan.kv_type.head_words(c.head_size) * c.kv_heads
+	if position < 0 || position >= words / row_words || query.len != c.q_size {
 		return error('invalid GPU attention row or query for ${name}')
 	}
-	mut input := []f32{len: plan.input_size}
-	input[0] = f32(position)
-	input[1] = f32(if window > 0 { math.max(0, position + 1 - window) } else { 0 })
-	input[2] = f32(c.head_size)
-	input[3] = f32(c.heads)
-	input[4] = f32(c.kv_heads)
-	input[5] = causal_attention_scale(c)
-	input[6] = c.gemma.attention_cap
+	mut input := []u32{len: plan.input_size}
+	input[0] = u32(position)
+	input[1] = u32(if window > 0 { math.max(0, position + 1 - window) } else { 0 })
+	input[2] = u32(c.head_size)
+	input[3] = u32(c.heads)
+	input[4] = u32(c.kv_heads)
+	input[5] = math.f32_bits(causal_attention_scale(c))
+	input[6] = math.f32_bits(c.gemma.attention_cap)
+	input[7] = u32(plan.kv_type)
 	start := attention_header + c.heads
-	copy(mut input[attention_header..start], c.alibi_slopes)
-	copy(mut input[start..start + c.q_size], query)
-	copy_kv_row(mut input[start + c.q_size..], cache, base + position * c.kv_size, c.kv_size)
-	mut restore := []f32{}
+	for i, slope in c.alibi_slopes { input[attention_header + i] = math.f32_bits(slope) }
+	for i, value in query { input[start + i] = math.f32_bits(value) }
+	plan.kv_type.copy_row(mut input[start + c.q_size..], cache, base, position, c)!
+	mut restore := []u32{}
 	if handle.gpu_rows[name] < position {
-		restore = []f32{len: words}
+		// VSL's Vulkan buffer.load requires the full allocation. Other backends
+		// can copy only the initialized prefix, independent of total capacity.
+		restore = []u32{len: if plan.full_restore { words } else { position * row_words }}
 		for row in 0 .. position {
-			copy_kv_row(mut restore[row * 2 * c.kv_size..], cache, base + row * c.kv_size, c.kv_size)
+			plan.kv_type.copy_row(mut restore[row * row_words..], cache, base, row, c)!
 		}
 	}
 	call := AttentionCall{ name: name, heads: c.heads, input: input, output_size: plan.output_size, restore: restore }
@@ -115,9 +124,10 @@ fn (mut handle ProjectorHandle) device_attention(name string, query []f32, c Con
 	return output[..c.q_size]
 }
 
-fn copy_kv_row(mut dest []f32, cache &KvCache, offset int, width int) {
-	copy(mut dest[..width], cache.keys[offset..offset + width])
-	copy(mut dest[width..2 * width], cache.values[offset..offset + width])
+fn (kind GpuKvType) copy_row(mut dest []u32, cache &KvCache, base int, position int, c Config) ! {
+	offset := base + position * c.kv_size
+	end := offset + c.kv_size
+	kind.pack_row(mut dest, cache.keys[offset..end], cache.values[offset..end], c.head_size)!
 }
 
 fn (mut cpu CpuProjector) run_attention(_ &AttentionCall) ![]f32 {
