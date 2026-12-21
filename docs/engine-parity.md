@@ -218,18 +218,35 @@ two fields count completed replacements only, excluding the initial upload.
 The [shared kernel](../shaders/attention.h) runs one group per query head,
 appends the new post-RoPE K/V row and uses online softmax for grouped-query
 attention, sliding windows, softcapping and ALiBi. The host sends Q and the new
-row and reads the result. The F32 history stays on the device. A host mirror
-supports snapshots. Restoring a state repopulates the prefix on the next
-decode. Edited caches and non-causal spans use host attention. Multi-sequence
-batches must omit this option. Gated DeltaNet recurrent updates remain on CPU.
+row and reads the result. Edited caches and non-causal spans use host
+attention. Multi-sequence batches must omit this option. Gated DeltaNet
+recurrent updates remain on CPU.
+
+`--gpu-kv-type` selects device storage for both K and V. The host
+[packs each new row](../engine/gpu_kv.v) before transfer. CUDA, Vulkan,
+Metal and OpenCL read the same layout and accumulate attention in F32.
+The planner charges the packed size for the device cache and input buffer.
+The CPU mirror and snapshots retain F32. After a restore, the next decode
+repacks the prefix. Vulkan uploads the whole allocated buffer because the
+pinned VSL buffer loader requires it. Other backends upload just the prefix.
+
+| Type | Storage per KV head and position, width 256 | Encoding |
+| --- | ---: | --- |
+| `f32` (default) | 2,048 bytes | Original key and value bits |
+| `f16` | 1,024 bytes | One pair of binary16 values per word |
+| `q8_0` | 544 bytes | Signed bytes with independent binary16 scales for each group of up to 32 keys or values. Each head ends on a word boundary. |
+
+F16 and Q8_0 can change logits, expert routing and generated text.
+Use F32 if a value or scale overflows binary16.
 
 | Check | Result |
 | --- | --- |
 | [Synthetic Qwen3.5 MoE replay](../tests/reference/text-models/qwen35moe.json) | Three DeltaNet layers, one full-attention layer and top-2 of four routed experts plus a sigmoid-gated shared expert. Five greedy IDs and sampled logits checked against pinned llama.cpp. |
-| Apple M4 Vulkan, Metal and OpenCL | Full F32 logits, state restore, Q4_0 decode, and nonzero 16-query/2-KV head tests with width 256 passed. |
+| Apple M4 Vulkan, Metal and OpenCL | Full F32 logits and Q4_0 decode passed. All three KV types passed snapshot replay and numerical checks with 16 query heads and two KV heads of width 256. Compact formats also passed width 35 with a short final group. |
 | Loggenix Q8_0 on Vulkan | IDs 1, 3 and 7 resident per block. Ten greedy tokens matched CPU. |
-| Gemma 4 26B-A4B IQ1_S on Metal | 1,024 MiB weight cap, 30 attention layers, one resident expert of 128 per block. Same short arithmetic answer as CPU. |
-| [35B-A3B Q4_K_M](../models/README.md#qwen35-35b-a3b) | The 733 tensor shapes were exercised with a sparse, zero-filled model on Metal. The CUDA placement test uses a simulated 8 GiB device with 7 GiB free. Full-weight 35B generation and NVIDIA hardware remain unverified. |
+| Gemma 4 26B-A4B IQ1_S on Metal | 1,024 MiB weight cap, 30 attention layers, one resident expert of 128 per block. Same short arithmetic answer as CPU. With dynamic placement, GPU KV allocations were 15.47 MiB (F32), 7.73 MiB (F16) and 4.11 MiB (Q8_0). |
+| [35B-A3B UD-Q2_K_XL](../models/README.md#qwen35-35b-a3b) | Full weights on Apple M4. CPU and Metal with all three KV formats matched the first eight greedy tokens from the pinned CPU build. |
+| [35B-A3B Q4_K_M](../models/README.md#qwen35-35b-a3b) | The 733 tensor shapes were exercised with a sparse, zero-filled model on Metal. The CUDA placement test uses a simulated 8 GiB device with 7 GiB free. Generation with the full Q4_K_M weights and NVIDIA hardware remain unverified. |
 
 The following Apple M4 Metal runs used the same greedy prompts from the
 [model guide](../models/README.md), `--n-gpu-layers auto --gpu-attention`
@@ -242,16 +259,54 @@ measure placement. Timing also depends on transfers and device throughput.
 | Loggenix Q8_0 | 105 MiB | 3/8 | 284/656 | 445/656 | 21 | 16.73 MiB |
 | Gemma 4 26B-A4B IQ1_S | 1,024 MiB | 1/128 | 69/5,280 | 383/5,280 | 47 | 84.69 MiB |
 
-With a 6 GiB weight cap and 2,048 positions, the simulated CUDA plan places
-40 blocks, 58 of 256 routed IDs per block, 6,110.59 MiB of weights and 80 MiB
-of KV on the device. The remaining mapped weights and recurrent state still
-need host memory. The CLI sizes the actual cache to the prompt and requested
-generation limit. On an RTX 5050, run the linked model guide, check stderr and
-`nvidia-smi`, and compare greedy output with a CPU run using `--n-gpu-layers 0`
-and omitting the expert and attention flags.
+The [planner test](../engine/offload_test.v) simulates an 8 GiB CUDA device
+with 7 GiB free and a 6 GiB weight cap for 35B-A3B Q4_K_M. All 40 blocks
+fit with 10 full-attention layers. At 2,048 positions all three formats
+leave room for 58 of 256 routed experts per block (6,110.59 MiB of weights).
+
+| Context capacity | F32 GPU KV | F16 GPU KV | Q8_0 GPU KV |
+| ---: | ---: | ---: | ---: |
+| 2,048 | 80 MiB | 40 MiB | 21.25 MiB |
+| 32,768 | 1,280 MiB | 640 MiB | 340 MiB |
+
+At 32,768 positions the two compact formats keep all 58 slots. F32 fits
+49 slots. These are placement estimates. Allow host memory for mapped weights,
+F32 KV and recurrent state. The CLI sizes the actual cache to the prompt and
+requested generation limit. On an RTX 5050, run the linked model guide,
+compare the logged plan with `nvidia-smi` and check greedy output against
+`--n-gpu-layers 0` without the expert, attention or GPU KV flags.
 
 To regenerate the compact F32 fixture, use the pinned source checkout and
 its CPU build with `python3 tests/reference/text_models.py CHECKOUT BUILD --architecture qwen35moe`.
+
+The full UD-Q2_K_XL replay used the model guide's arithmetic prompt.
+Metal placed 2,016.85 MiB of weights across 40 blocks and the output
+projection, with 18 dynamic slots per block. The CPU held 142.81 MiB
+for KV and recurrent state in addition to the model mapping. The table
+shows the maximum absolute error over the pinned CPU reference's top 16
+logits at each of eight steps. This short prompt does not measure quality
+on long inputs or throughput on discrete GPUs.
+
+| Apple M4 execution | GPU KV at 2,048 positions | Max logit error | Greedy IDs matched |
+| --- | ---: | ---: | ---: |
+| CPU | 0 MiB | 1.2857 | 8/8 |
+| Metal F32 | 80 MiB | 1.5919 | 8/8 |
+| Metal F16 | 40 MiB | 1.6057 | 8/8 |
+| Metal Q8_0 | 21.25 MiB | 0.9512 | 8/8 |
+
+To reproduce the [35B-A3B text replay](../tests/reference/qwen35moe-35b.json),
+download the UD-Q2_K_XL file from the [model guide](../models/README.md#qwen35-35b-a3b).
+The optional test verifies the file hash, the prompt and end-of-generation IDs,
+and the top 16 reference scores at each step. It allocates 2,048 positions.
+The GPU test uses dynamic expert placement with a 2,048 MiB weight cap and
+defaults to Q8_0 KV. Set `LLAMA_V_TEST_GPU_KV_TYPE` to `f32` or `f16` to compare.
+
+```sh
+LLAMA_V_QWEN35_MOE_35B_MODELS="$PWD/models" v -prod test engine/reference_test.v
+LLAMA_V_QWEN35_MOE_35B_MODELS="$PWD/models" LLAMA_V_TEST_METAL=1 v -prod -d metal test engine/reference_test.v
+```
+
+Regenerate the observations with `python3 -B tests/reference/generate.py CHECKOUT BUILD --case qwen35moe-35b` using the pinned CPU build.
 
 ### Reproduce the offload checks
 
@@ -274,7 +329,7 @@ with V and the NVIDIA driver installed.
 ```powershell
 $env:LLAMA_V_TEST_CUDA = "1"
 v -prod -cc msvc -d use_bundled_libgc -d cuda_driver test engine/offload_test.v
-.\llama-v.exe --backend cuda --n-gpu-layers auto --gpu-attention -m models/stories260K.gguf -p "Once upon a time" -n 8
+.\llama-v.exe --backend cuda --n-gpu-layers auto --gpu-attention --gpu-kv-type q8_0 -m models/stories260K.gguf -p "Once upon a time" -n 8
 ```
 
 For the reported RTX 5050, repeat the last command with the original GGUF
@@ -288,7 +343,7 @@ Apple M4 tests passed for F32 and Q4_0 using Vulkan, Metal and OpenCL.
 Gemma 4 26B-A4B IQ1_S with `--backend metal --n-gpu-layers auto --cpu-moe
 --gpu-budget-mib 256` assigned 15/30 blocks and 243.06 MiB to Metal.
 It produced the same short answer as the CPU on the model guide's arithmetic
-prompt. NVIDIA hardware and 35B+ MoE inference still need verification.
+prompt. NVIDIA hardware still needs verification.
 
 ## Batch cache edits
 

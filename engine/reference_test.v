@@ -244,11 +244,6 @@ fn test_bitnet_matches_pinned_reference() ! {
 	}
 }
 
-@[params]
-struct ReferenceOptions {
-	cache_bytes u64 = cache_byte_limit
-}
-
 fn reference_digest(path string) !string {
 	mut file := os.open(path)!
 	defer { file.close() }
@@ -335,7 +330,7 @@ fn reference_backend() Backend {
 	return .cpu
 }
 
-fn compare_reference_with_greedy_budget(name string, models string, logit_budget ?f32, greedy_budget int, options ReferenceOptions) ![]f32 {
+fn compare_reference_with_greedy_budget(name string, models string, logit_budget ?f32, greedy_budget int, options ModelOptions) ![]f32 {
 	fixture := os.join_path(@VMODROOT, 'tests', 'reference', name + '.json')
 	spec := json2.decode[ReferenceCase](os.read_file(fixture)!)!
 	assert spec.reference == reference_revision
@@ -343,10 +338,8 @@ fn compare_reference_with_greedy_budget(name string, models string, logit_budget
 	path := os.join_path(models, spec.file)
 	digest := reference_digest(path)!
 	assert digest == spec.sha256, 'SHA-256 for ${path}: expected ${spec.sha256}, got ${digest}'
-	mut model := open_model(path,
-		backend:         reference_backend()
-		max_cache_bytes: options.cache_bytes
-	)!
+	opts := ModelOptions{ ...options, backend: reference_backend() }
+	mut model := open_model(path, opts)!
 	defer { model.close() or { panic(err) } }
 	prompt := model.tokenize(spec.prompt, spec.context)!
 	assert prompt == spec.tokens
@@ -359,6 +352,10 @@ fn compare_reference_with_greedy_budget(name string, models string, logit_budget
 	assert eog == spec.eog
 	mut context := model.new_context(spec.context)!
 	defer { context.close() }
+	if kind := options.gpu_kv_type {
+		plan := context.backend.plan or { return error('missing GPU placement') }
+		assert plan.attention.kv_type == kind && plan.attention.buffers.len > 0
+	}
 	mut logits := context.decode(prompt)!
 	first_logits := logits
 	mut max_error := f32(0)
@@ -477,7 +474,7 @@ fn test_phi3_mini_longrope_reference() ! {
 	if models != '' {
 		short := compare_reference_with_greedy_budget('phi3-mini-128k-short', models, f32(1.2), 0)!
 		long := compare_reference_with_greedy_budget('phi3-mini-128k-long', models, f32(0.85), 0,
-			cache_bytes: u64(3200) * 1024 * 1024
+			max_cache_bytes: u64(3200) * 1024 * 1024
 		)!
 		// France is on both reference score lists and has a measurable mode delta.
 		assert long[3444] - short[3444] > 0.5
@@ -545,6 +542,22 @@ fn test_gemma4_moe_matches_pinned_reference() ! {
 	if full != '' {
 		compare_reference('gemma4-moe-26b', full, f32(4.0))!
 	}
+}
+
+// Opt-in replay of the full public weights. The regular CI uses the small
+// synthetic MoE fixture and verifies the 35B placement from tensor metadata.
+fn test_qwen35_moe_35b_reference() ! {
+	models := os.getenv('LLAMA_V_QWEN35_MOE_35B_MODELS')
+	if models == '' { return }
+	mut options := ModelOptions{ max_cache_bytes: u64(256) << 20 }
+	if reference_backend() != .cpu {
+		options.n_gpu_layers = -1
+		options.dynamic_experts = true
+		options.gpu_attention = true
+		options.gpu_kv_type = parse_gpu_kv_type(os.getenv_opt('LLAMA_V_TEST_GPU_KV_TYPE') or { 'q8_0' })!
+		options.max_gpu_weight_bytes = u64(2048) << 20
+	}
+	compare_reference_with_greedy_budget('qwen35moe-35b', models, f32(2.0), 0, options)!
 }
 
 fn test_low_bit_k_model_reference() ! {
