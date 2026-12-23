@@ -2,9 +2,7 @@
 name: Danger PR Policy
 
 on:
-  # Safe because checkout uses the trusted base branch with persist-credentials: false
-  # and dangerfile.js is fork-safe (enforced by dangerfile.test.mjs).
-  pull_request_target:  # zizmor: ignore[dangerous-triggers]
+  pull_request:
     types: [opened, synchronize, reopened, edited]
 
 permissions:
