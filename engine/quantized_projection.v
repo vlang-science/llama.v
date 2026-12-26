@@ -3,6 +3,7 @@ module engine
 import encoding.binary
 import math
 import runtime
+import simd
 import sync
 
 // Keep each worker chunk large enough to amortize TaskGroup spawn and join overhead,
@@ -363,11 +364,16 @@ fn project_q8_0_range(data []u8, input []f32, out_ptr &f32, row_start int, row_e
 		mut sum := f32(0)
 		for col := 0; col < input.len; col += quant_block_size {
 			scale := half_to_float(binary.little_endian_u16_at(data, block))
-			mut dot := f32(0)
-			for j in 0 .. quant_block_size {
-				dot += f32(i8(data[block + 2 + j])) * input[col + j]
+			mut acc := simd.splat_f32x8(0)
+			for j := 0; j < quant_block_size; j += 8 {
+				base := block + 2 + j
+				w := simd.f32x8(f32(i8(data[base])), f32(i8(data[base + 1])), f32(i8(data[base + 2])),
+					f32(i8(data[base + 3])), f32(i8(data[base + 4])), f32(i8(data[base + 5])),
+					f32(i8(data[base + 6])), f32(i8(data[base + 7])))
+				x := simd.load_f32x8_at(input, col + j)
+				acc = w.fma(x, acc)
 			}
-			sum += scale * dot
+			sum += scale * acc.sum()
 			block += q8_block_bytes
 		}
 		unsafe {
@@ -384,14 +390,29 @@ fn project_q4_0_range(data []u8, input []f32, out_ptr &f32, row_start int, row_e
 		mut sum := f32(0)
 		for col := 0; col < input.len; col += quant_block_size {
 			scale := half_to_float(binary.little_endian_u16_at(data, block))
-			mut low := f32(0)
-			mut high := f32(0)
-			for j in 0 .. quant_block_size / 2 {
-				value := data[block + 2 + j]
-				low += f32(int(value & 15) - 8) * input[col + j]
-				high += f32(int(value >> 4) - 8) * input[col + quant_block_size / 2 + j]
+			mut low_acc := simd.splat_f32x8(0)
+			mut high_acc := simd.splat_f32x8(0)
+			for j := 0; j < quant_block_size / 2; j += 8 {
+				base := block + 2 + j
+				v0 := data[base]
+				v1 := data[base + 1]
+				v2 := data[base + 2]
+				v3 := data[base + 3]
+				v4 := data[base + 4]
+				v5 := data[base + 5]
+				v6 := data[base + 6]
+				v7 := data[base + 7]
+				w_low := simd.f32x8(f32(int(v0 & 15) - 8), f32(int(v1 & 15) - 8), f32(int(v2 & 15) - 8),
+					f32(int(v3 & 15) - 8), f32(int(v4 & 15) - 8), f32(int(v5 & 15) - 8),
+					f32(int(v6 & 15) - 8), f32(int(v7 & 15) - 8))
+				w_high := simd.f32x8(f32(int(v0 >> 4) - 8), f32(int(v1 >> 4) - 8), f32(int(v2 >> 4) - 8),
+					f32(int(v3 >> 4) - 8), f32(int(v4 >> 4) - 8), f32(int(v5 >> 4) - 8),
+					f32(int(v6 >> 4) - 8), f32(int(v7 >> 4) - 8))
+				low_acc = w_low.fma(simd.load_f32x8_at(input, col + j), low_acc)
+				high_acc = w_high.fma(simd.load_f32x8_at(input, col + quant_block_size / 2 + j),
+					high_acc)
 			}
-			sum += scale * (low + high)
+			sum += scale * (low_acc.sum() + high_acc.sum())
 			block += q4_block_bytes
 		}
 		unsafe {
@@ -442,16 +463,11 @@ fn project_row_stripes(rows int, requested_workers int, project fn (int, int)) !
 		return
 	}
 	// Each worker owns a disjoint row stripe and writes only to out_ptr[row_start..row_end].
-	sync.with_task_group[bool](fn [project, rows, workers] (mut group sync.TaskGroup[bool]) ! {
-		for worker in 0 .. workers {
-			row_start := worker * rows / workers
-			row_end := (worker + 1) * rows / workers
-			group.spawn(fn [project, row_start, row_end] () !bool {
-				project(row_start, row_end)
-				return true
-			})!
-		}
-	})!
+	sync.parallel_for(0, workers, fn [project, rows, workers] (worker int) {
+		row_start := worker * rows / workers
+		row_end := (worker + 1) * rows / workers
+		project(row_start, row_end)
+	}, workers: workers)
 }
 
 struct Q8Activations {

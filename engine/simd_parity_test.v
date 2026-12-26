@@ -1,0 +1,148 @@
+module engine
+
+import encoding.binary
+import math
+
+fn test_simd_rms_norm_and_heads_match_scalar_across_tail_lengths() {
+	for n in [1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33] {
+		x := []f32{len: n, init: f32(index % 11 - 5) * 0.25}
+		w := []f32{len: n, init: f32(index % 7 + 1) * 0.15}
+		eps := f32(1e-5)
+		actual := rms_norm(x, w, eps, RmsNormOptions{})
+		scale := rms_scale(x, eps)
+		for i in 0 .. n {
+			expected := x[i] * scale * w[i]
+			assert math.abs(actual[i] - expected) < 1e-6
+		}
+
+		// Two heads of width n
+		mut heads := []f32{cap: 2 * n}
+		heads << x
+		for v in x {
+			heads << -v * 0.5
+		}
+		mut expected_heads := heads.clone()
+		rms_norm_heads(mut heads, w, eps, RmsNormOptions{})
+		for start := 0; start < expected_heads.len; start += n {
+			s := rms_scale(expected_heads[start..start + n], eps)
+			for i in 0 .. n {
+				expected_heads[start + i] = expected_heads[start + i] * s * w[i]
+				assert math.abs(heads[start + i] - expected_heads[start + i]) < 1e-6
+			}
+		}
+	}
+}
+
+fn test_simd_softmax_silu_mul_and_apply_scales_match_scalar() {
+	for n in [1, 3, 7, 8, 9, 15, 16, 17, 33] {
+		mut sm := []f32{len: n, init: f32(index % 9 - 4) * 0.35}
+		mut sm_ref := sm.clone()
+		softmax(mut sm)
+
+		mut mx := sm_ref[0]
+		for v in sm_ref {
+			if v > mx {
+				mx = v
+			}
+		}
+		mut total := f64(0)
+		for i in 0 .. n {
+			sm_ref[i] = f32(math.exp(f64(sm_ref[i] - mx)))
+			total += sm_ref[i]
+		}
+		for i in 0 .. n {
+			sm_ref[i] /= f32(total)
+			assert math.abs(sm[i] - sm_ref[i]) < 1e-5
+		}
+
+		mut gate := []f32{len: n, init: f32(index - 3) * 0.2}
+		act := []f32{len: n, init: f32(index % 5 + 1) * 0.15}
+		up := []f32{len: n, init: f32(index % 7 - 3) * 0.3}
+		gate_ref := []f32{len: n, init: gate[index] * act[index] * up[index]}
+		silu_mul_in_place(mut gate, act, up)
+		for i in 0 .. n {
+			assert math.abs(gate[i] - gate_ref[i]) < 1e-6
+		}
+
+		mut out_uniform := []f32{len: n, init: f32(index + 1) * 0.5}
+		w_uniform := WeightMatrix{
+			scales: [f32(1.75)]
+		}
+		w_uniform.apply_scales(mut out_uniform)
+		for i in 0 .. n {
+			assert math.abs(out_uniform[i] - f32(i + 1) * 0.5 * 1.75) < 1e-6
+		}
+
+		scales_vec := []f32{len: n, init: f32(index % 4 + 1) * 0.25}
+		mut out_vec := []f32{len: n, init: f32(index + 1) * 0.5}
+		w_vec := WeightMatrix{
+			scales: scales_vec
+		}
+		w_vec.apply_scales(mut out_vec)
+		for i in 0 .. n {
+			assert math.abs(out_vec[i] - f32(i + 1) * 0.5 * scales_vec[i]) < 1e-6
+		}
+	}
+}
+
+fn test_simd_q8_0_and_q4_0_projection_match_scalar() {
+	rows := 5
+	blocks := 3
+	cols := blocks * quant_block_size
+	input := []f32{len: cols, init: f32((index * 17) % 29 - 14) / 8.0}
+
+	// Q8_0 parity
+	mut q8_data := []u8{cap: rows * blocks * q8_block_bytes}
+	for b in 0 .. rows * blocks {
+		q8_data << binary.little_endian_get_u16(float_to_half(f32(b % 5 + 1) / 16.0))
+		for j in 0 .. quant_block_size {
+			q8_data << u8(i8((b * 13 + j * 7) % 127 - 63))
+		}
+	}
+	mut q8_simd := []f32{len: rows}
+	project_q8_0_range(q8_data, input, unsafe { &f32(q8_simd.data) }, 0, rows)
+	mut block := 0
+	for r in 0 .. rows {
+		mut sum := f32(0)
+		for col := 0; col < cols; col += quant_block_size {
+			scale := half_to_float(binary.little_endian_u16_at(q8_data, block))
+			mut dot := f32(0)
+			for j in 0 .. quant_block_size {
+				dot += f32(i8(q8_data[block + 2 + j])) * input[col + j]
+			}
+			sum += scale * dot
+			block += q8_block_bytes
+		}
+		assert math.abs(q8_simd[r] - sum) < 1e-4
+	}
+
+	// Q4_0 parity
+	mut q4_data := []u8{cap: rows * blocks * q4_block_bytes}
+	for b in 0 .. rows * blocks {
+		q4_data << binary.little_endian_get_u16(float_to_half(f32(b % 4 + 1) / 8.0))
+		for j in 0 .. quant_block_size / 2 {
+			lo := u8((b + j * 3) & 15)
+			hi := u8((b * 5 + j) & 15)
+			q4_data << (lo | (hi << 4))
+		}
+	}
+	mut q4_simd := []f32{len: rows}
+	project_q4_0_range(q4_data, input, unsafe { &f32(q4_simd.data) }, 0, rows)
+	block = 0
+	for r in 0 .. rows {
+		mut sum := f32(0)
+		for col := 0; col < cols; col += quant_block_size {
+			scale := half_to_float(binary.little_endian_u16_at(q4_data, block))
+			mut lo_sum := f32(0)
+			mut hi_sum := f32(0)
+			for j in 0 .. quant_block_size / 2 {
+				v := q4_data[block + 2 + j]
+				lo_sum += f32(int(v & 15) - 8) * input[col + j]
+				hi_sum += f32(int(v >> 4) - 8) * input[col + quant_block_size / 2 + j]
+			}
+			sum += scale * (lo_sum + hi_sum)
+			block += q4_block_bytes
+		}
+		assert math.abs(q4_simd[r] - sum) < 1e-4
+	}
+}
