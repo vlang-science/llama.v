@@ -1,6 +1,7 @@
 module engine
 
 import math
+import simd
 import vsl.float.float32
 
 type FeedForward = DenseFfn | GeluFfn | Gemma4Moe | MoeFfn | UngatedFfn
@@ -86,14 +87,26 @@ fn (ffn &DenseFfn) project(input []f32, mut backend Projector) ![]f32 {
 	} else {
 		mut activated := []f32{len: gate.len}
 		float32.sigmoid_unitary_to(mut activated, gate)
-		for i in 0 .. gate.len {
-			gate[i] = gate[i] * activated[i] * up[i]
-		}
+		silu_mul_in_place(mut gate, activated, up)
 	}
 	if ffn.sub_norm.len > 0 {
 		gate = rms_norm(gate, ffn.sub_norm, ffn.sub_norm_eps, round_variance: true)
 	}
 	return backend.project(ffn.down, gate)
+}
+
+@[direct_array_access]
+fn silu_mul_in_place(mut gate []f32, activated []f32, up []f32) {
+	mut i := 0
+	for ; i + 8 <= gate.len; i += 8 {
+		g := simd.load_f32x8_at(gate, i)
+		a := simd.load_f32x8_at(activated, i)
+		u := simd.load_f32x8_at(up, i)
+		(g * a * u).store_at(mut gate, i)
+	}
+	for ; i < gate.len; i++ {
+		gate[i] = gate[i] * activated[i] * up[i]
+	}
 }
 
 struct ExpertRoute {

@@ -2,6 +2,7 @@ module engine
 
 import encoding.binary
 import math
+import simd
 import vtl
 
 const quant_block_size = 32
@@ -165,20 +166,32 @@ fn (w &WeightMatrix) row(index int) []f32 {
 	return out
 }
 
+@[direct_array_access]
 fn (w &WeightMatrix) apply_scales(mut output []f32) {
 	if w.scales.len == 1 {
 		scale := w.scales[0]
-		for i in 0 .. output.len {
+		s_v := simd.splat_f32x8(scale)
+		mut i := 0
+		for ; i + 8 <= output.len; i += 8 {
+			(simd.load_f32x8_at(output, i) * s_v).store_at(mut output, i)
+		}
+		for ; i < output.len; i++ {
 			output[i] *= scale
 		}
 	} else {
-		for i, scale in w.scales {
-			output[i] *= scale
+		n := w.scales.len
+		mut i := 0
+		for ; i + 8 <= n; i += 8 {
+			(simd.load_f32x8_at(output, i) * simd.load_f32x8_at(w.scales, i)).store_at(mut output,
+				i)
+		}
+		for ; i < n; i++ {
+			output[i] *= w.scales[i]
 		}
 	}
 }
 
-@[inline]
+@[inline; noalloc]
 fn half_to_float(bits u16) f32 {
 	sign := u32(bits & 0x8000) << 16
 	exp := u32(bits >> 10) & 31

@@ -52,8 +52,8 @@ jobs:
     env:
       VTEST_NO_BATCH: '1'
       # Use a tested V 0.5.3 compiler and vc bootstrap pair.
-      V_REVISION: ed03b9e733efb2351b89811145d17f7163052019
-      VC_REVISION: db2b180b8a6a2e10ad69a373d128fe11acf03d7e
+      V_REVISION: d339825c9603448b2cbff630078ffc2b746d5269
+      VC_REVISION: 0e2608dd511682b3f447fd5728cd77785253cb11
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

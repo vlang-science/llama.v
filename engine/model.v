@@ -1,6 +1,7 @@
 module engine
 
 import math
+import simd
 import sync
 import vsl.float.float32
 
@@ -799,7 +800,7 @@ fn rms_scale(x []f32, epsilon f32) f32 {
 }
 
 // GGML accumulates F32 products in F64 and rounds the mean before sqrt.
-@[direct_array_access]
+@[direct_array_access; noalloc]
 fn ggml_rms_scale(x []f32, epsilon f32) f32 {
 	mut squares := f64(0)
 	for value in x {
@@ -821,9 +822,16 @@ fn (options RmsNormOptions) scale(x []f32, epsilon f32) f32 {
 @[direct_array_access]
 fn rms_norm(x []f32, weight []f32, epsilon f32, options RmsNormOptions) []f32 {
 	scale := options.scale(x, epsilon)
+	scale_v := simd.splat_f32x8(scale)
 	mut out := []f32{len: x.len}
-	for i, value in x {
-		out[i] = value * scale * weight[i]
+	mut i := 0
+	for ; i + 8 <= x.len; i += 8 {
+		xv := simd.load_f32x8_at(x, i)
+		wv := simd.load_f32x8_at(weight, i)
+		(xv * scale_v * wv).store_at(mut out, i)
+	}
+	for ; i < x.len; i++ {
+		out[i] = x[i] * scale * weight[i]
 	}
 	return out
 }
@@ -832,8 +840,15 @@ fn rms_norm(x []f32, weight []f32, epsilon f32, options RmsNormOptions) []f32 {
 fn rms_norm_heads(mut x []f32, weight []f32, epsilon f32, options RmsNormOptions) {
 	for start := 0; start < x.len; start += weight.len {
 		scale := options.scale(unsafe { x[start..start + weight.len] }, epsilon)
-		for i, value in weight {
-			x[start + i] = x[start + i] * scale * value
+		scale_v := simd.splat_f32x8(scale)
+		mut i := 0
+		for ; i + 8 <= weight.len; i += 8 {
+			xv := simd.load_f32x8_at(x, start + i)
+			wv := simd.load_f32x8_at(weight, i)
+			(xv * scale_v * wv).store_at(mut x, start + i)
+		}
+		for ; i < weight.len; i++ {
+			x[start + i] = x[start + i] * scale * weight[i]
 		}
 	}
 }
@@ -855,7 +870,12 @@ fn rotate(mut x []f32, head_size int, layout RopeLayout, cosine []f32, sine []f3
 @[direct_array_access]
 fn softmax(mut values []f32) {
 	maximum := float32.max_unitary(values)
-	for i in 0 .. values.len {
+	max_v := simd.splat_f32x8(maximum)
+	mut i := 0
+	for ; i + 8 <= values.len; i += 8 {
+		(simd.load_f32x8_at(values, i) - max_v).store_at(mut values, i)
+	}
+	for ; i < values.len; i++ {
 		values[i] -= maximum
 	}
 	float32.exp_unitary_to(mut values, values)
