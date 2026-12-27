@@ -352,7 +352,12 @@ fn compare_reference_with_greedy_budget(name string, models string, logit_budget
 	assert eog == spec.eog
 	mut context := model.new_context(spec.context)!
 	defer { context.close() }
-	if kind := options.gpu_kv_type {
+	if options.host_kv_type != .fp32 {
+		assert context.cache_bytes() <= options.max_cache_bytes
+		eprintln('${name}: ${options.host_kv_type.label()} host KV + recurrent state ${offload_mib(context.cache_bytes())}, ${model.max_cache_positions()} positions within budget')
+	}
+	if options.gpu_attention {
+		kind := options.gpu_kv_type or { options.host_kv_type }
 		plan := context.backend.plan or { return error('missing GPU placement') }
 		assert plan.attention.kv_type == kind && plan.attention.buffers.len > 0
 	}
@@ -550,11 +555,19 @@ fn test_qwen35_moe_35b_reference() ! {
 	models := os.getenv('LLAMA_V_QWEN35_MOE_35B_MODELS')
 	if models == '' { return }
 	mut options := ModelOptions{ max_cache_bytes: u64(256) << 20 }
+	if host := os.getenv_opt('LLAMA_V_TEST_HOST_KV_TYPE') {
+		options.host_kv_type = parse_host_kv_type(host)!
+		if options.host_kv_type != .fp32 { options.max_cache_bytes = cache_byte_limit }
+	}
 	if reference_backend() != .cpu {
 		options.n_gpu_layers = -1
 		options.dynamic_experts = true
 		options.gpu_attention = true
-		options.gpu_kv_type = parse_gpu_kv_type(os.getenv_opt('LLAMA_V_TEST_GPU_KV_TYPE') or { 'q8_0' })!
+		if device := os.getenv_opt('LLAMA_V_TEST_GPU_KV_TYPE') {
+			options.gpu_kv_type = parse_gpu_kv_type(device)!
+		} else if options.host_kv_type == .fp32 {
+			options.gpu_kv_type = GpuKvType.q8_0
+		}
 		options.max_gpu_weight_bytes = u64(2048) << 20
 	}
 	compare_reference_with_greedy_budget('qwen35moe-35b', models, f32(2.0), 0, options)!

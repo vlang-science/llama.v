@@ -278,9 +278,11 @@ printf '%s  %s\n' '3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494
 
 動的配置を試すには上のコマンドの `--gpu-experts auto` を `--gpu-experts dynamic` に変更します。GPU の初期予算は同じです。各層で使用頻度に応じて常駐する Expert を入れ替えます。ルーターが選択する数は 8 個のままです。標準エラーに入れ替え回数と転送量（MiB）を表示します。GPU に配置した Expert が 0 個または全数の層では、入れ替えは発生しません。
 
-長い入力には `--gpu-attention` と一緒に `--gpu-kv-type f16` または `--gpu-kv-type q8_0` を指定できます。2,048 トークン分を確保した場合、通常の Attention を行う 10 層の GPU KV 容量は F32 で 80 MiB、F16 で 40 MiB、Q8_0 で 21.25 MiB です。CLI で短い生成を指定すると、確保する行数も減ります。ホストでは引き続き F32 の KV と再帰状態を保持します。圧縮により回答が変わることがあります。
+長い入力には `--gpu-attention` と一緒に `--gpu-kv-type f16` または `--gpu-kv-type q8_0` を指定できます。2,048 トークン分を確保した場合、通常の Attention を行う 10 層の GPU KV 容量は F32 で 80 MiB、F16 で 40 MiB、Q8_0 で 21.25 MiB です。CLI で短い生成を指定すると、確保する行数も減ります。ホストの既定は KV と再帰状態の両方が F32 です。圧縮により回答が変わることがあります。
 
-**UD-Q2_K_XL** 版はダウンロード容量が 12.16 GB です。次の Metal の例では GPU の重みを最大 2 GiB に制限します。同じ GGUF とプロンプトで `q8_0` を `f16` や `f32` に替えると、3 形式を比較できます。
+RAM も節約する場合、上の CUDA の例に `--host-kv-type q8_0` を追加するか、下の Metal の例を使います。GPU Attention も同じ形式を使います。F16 または Q8_0 なら、2,048 トークン分が既定のホストキャッシュ予算 128 MiB に収まります。モデルの重みと GPU メモリは別途必要です。[ホストキャッシュの見積もり](../docs/engine-parity.md#host-kv-storage)
+
+**UD-Q2_K_XL** 版はダウンロード容量が 12.16 GB です。次の Metal の例では GPU の重みを最大 2 GiB に制限します。`--auto` を使うと、指定したコンテキスト長をホストの予算内に調整します。Apple M4 では 6,282 位置分（再帰状態込み 127.99 MiB）を確保し、短い回答を返して正常終了しました。長文での回答品質は未検証です。
 
 ```bash
 revision=bc014a17be43adabd7066b7a86075ff935c6a4e2
@@ -290,8 +292,8 @@ curl -fL "https://huggingface.co/unsloth/Qwen3.5-35B-A3B-GGUF/resolve/$revision/
 printf '%s  %s\n' '855b8d11f4b52e7ea4b9eeea2fbe3555c4d96d5b7b74702b6144810db3e77270' "models/$file" |
   shasum -a 256 -c - &&
 ./llama-v -m "models/$file" --backend metal --n-gpu-layers auto \
-  --gpu-experts dynamic --gpu-attention --gpu-kv-type q8_0 \
-  --gpu-budget-mib 2048 --cache-budget-mib 256 -c 2048 -n 8 --temp 0 \
+  --gpu-experts dynamic --gpu-attention --host-kv-type q8_0 \
+  --gpu-budget-mib 2048 -c 8192 --auto --temp 0 \
   -p $'<|im_start|>user\n2+2=?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n'
 ```
 

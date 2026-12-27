@@ -11,7 +11,7 @@ while the shipped engine uses V, VTL/VSL and the platform GPU drivers.
 | Model architectures | Llama, Qwen2, Qwen3, Qwen3 MoE, Qwen3.5 dense and MoE text, Qwen3-VL with DeepStack, Qwen3-ASR, Gemma, Gemma 2 and Gemma 3 text, dense Gemma 4 text with E2B image, audio and video input, Gemma 4 26B-A4B MoE text, EmbeddingGemma 300M text, EmbeddingGemma 2 text, images, audio clips and video, TinyGemma3 vision, GPT-2, Phi-3 Mini 4K and 128K, BitNet, dense causal LFM2, and the [22 additional text decoder layouts](#text-decoder-comparisons). |
 | Weights | F32, F16, BF16, F8_E4M3, Q1_0, Q2_0, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, TQ1_0, TQ2_0, MXFP4, and NVFP4. F16, BF16, and F8_E4M3 use F32 projection storage. Q4_1 and Q5_1 round activations to Q8_1. K-quant, IQ1, IQ2, IQ3, IQ4_XS, TQ1_0, and TQ2_0 projections round activations to Q8_K. IQ4_NL, Q1_0, Q2_0, MXFP4, and NVFP4 use Q8_0 rounding. The CPU uses integer inner products for Q4_1, Q5_1, Q2_K, Q3_K, IQ1, IQ2, IQ3, both IQ4 formats, Q1_0, Q2_0, TQ1_0, TQ2_0, MXFP4, and NVFP4. |
 | Tokenization | SentencePiece-style Llama and byte-level BPE, including Llama 3, Gemma 4 and GPT-2. End-of-generation IDs match the recorded model fixtures. |
-| Inference state | V contexts keep an F32 KV cache and recurrent state for Qwen3.5 and LFM2. Gemma 2, Gemma 3 and Gemma 4 local layers mask cached tokens outside the sliding window. Gemma 4 layers can share KV storage and use different row widths. Batch contexts track cache rows and positions per sequence. |
+| Inference state | V contexts use F32 KV by default. Single sequences also support F16 or Q8_0 KV. Recurrent state stays F32. Gemma 2, Gemma 3 and Gemma 4 local layers mask cached tokens outside the sliding window. Gemma 4 layers can share KV storage and use different row widths. Batch contexts track cache rows and positions per sequence. |
 
 ## Text decoder comparisons
 
@@ -63,7 +63,7 @@ to compare the inventory with a clean checkout of the baseline revision.
 | --- | --- | --- |
 | Model loading and inference | Supported text models and weights listed above | Exercise the pinned GGUF versions, tensor kinds, tokenizer families and inference architectures. Compare token IDs, end conditions, tensor operations and fixed-sequence logits. |
 | Batches and sequences | Selected logit positions, interleaved sequences, independent or shared KV storage, and bounded suffix rollback for Qwen3.5 and LFM2. | Port shared recurrent state, position shifts in supported recurrent caches and automatic sliding-window cache reuse. |
-| State save and restore | V snapshots include the position, final logits, F32 KV cache and recurrent state. A batch context can save and restore one sequence independently, including edited positions and pending key rotations. | Compare additional state types and upstream sequence operations as they are ported. |
+| State save and restore | V snapshots include the position, final logits, host KV in its selected format and F32 recurrent state. A batch context can save and restore one sequence independently, including edited positions and pending key rotations. | Compare additional state types and upstream sequence operations as they are ported. |
 | Sampling and constraints | Greedy and seeded CPU distribution, Mirostat v1/v2, adaptive-p, configurable order, logit bias, repeat/frequency/presence and DRY penalties, top-n-sigma, top-k, typical, top-p, min-p, XTC, infill, and static and dynamic temperature. GBNF constrains generated tokens eagerly or after a token or literal trigger. JSON Schema converts to the same GBNF engine. Pinned comparisons check sampler traces, grammar and schema masks, and EOG. | Port backend sampling and regular-expression grammar triggers. Expand schema comparison to regex edge cases, one-sided integer limits, numeric constant spellings, overlapping `allOf` properties and further vocabularies. |
 | Adapters and embeddings | GGUF LoRA with token embedding, dense and routed expert weights, adapter switching with a populated cache, and aLoRA invocation matching. GGUF control vectors support scales, inclusive layer ranges and switching on an existing cache. Causal models and both bidirectional EmbeddingGemma text encoders support per-token output and mean, CLS and last-token pooling. | Check adapters across more model architectures and port the remaining encoders and reranker pooling. |
 | Speculative decoding | Separate GGUF models propose greedy or probabilistic tokens. Token history proposals support `ngram-simple`, `ngram-map-k`, `ngram-map-k4v`, shared-index `ngram-mod`, and `ngram-cache` with pinned-format file persistence. Tests compare proposals, rejection, EOG, grammar and continuation after cache rollback. | Port model-specific draft architectures and compare their acceptance, rollback, and logits. |
@@ -226,8 +226,9 @@ recurrent updates remain on CPU.
 [packs each new row](../engine/gpu_kv.v) before transfer. CUDA, Vulkan,
 Metal and OpenCL read the same layout and accumulate attention in F32.
 The planner charges the packed size for the device cache and input buffer.
-The CPU mirror and snapshots retain F32. After a restore, the next decode
-repacks the prefix. Vulkan uploads the whole allocated buffer because the
+By default the CPU mirror stays F32. After a restore, the next decode
+repacks that F32 prefix or directly reuses compact host rows. Vulkan
+uploads the whole allocated buffer because the
 pinned VSL buffer loader requires it. Other backends upload just the prefix.
 
 | Type | Storage per KV head and position, width 256 | Encoding |
@@ -271,7 +272,7 @@ leave room for 58 of 256 routed experts per block (6,110.59 MiB of weights).
 
 At 32,768 positions the two compact formats keep all 58 slots. F32 fits
 49 slots. These are placement estimates. Allow host memory for mapped weights,
-F32 KV and recurrent state. The CLI sizes the actual cache to the prompt and
+host KV and recurrent state. The CLI sizes the actual cache to the prompt and
 requested generation limit. On an RTX 5050, run the linked model guide,
 compare the logged plan with `nvidia-smi` and check greedy output against
 `--n-gpu-layers 0` without the expert, attention or GPU KV flags.
@@ -307,6 +308,55 @@ LLAMA_V_QWEN35_MOE_35B_MODELS="$PWD/models" LLAMA_V_TEST_METAL=1 v -prod -d meta
 ```
 
 Regenerate the observations with `python3 -B tests/reference/generate.py CHECKOUT BUILD --case qwen35moe-35b` using the pinned CPU build.
+
+### Host KV storage
+
+`--host-kv-type f16` or `--host-kv-type q8_0` selects a compact layout
+for a single causal context, including CPU-only inference. GPU attention
+inherits the host format when `--gpu-kv-type` is omitted. The engine rejects
+conflicting compact host and GPU formats to avoid a second quantization.
+Keep the default F32 host cache to select a different device format.
+
+The [host cache](../engine/host_kv.v) stores each post-RoPE row once per
+owning layer. It includes short final Q8_0 blocks and omits shared Gemma 4
+rows and recurrent layers. CPU attention expands one head at a time into a
+reusable F32 buffer. GPU attention copies the same words into the current
+input or reads a restored prefix directly from the host cache. Compact
+snapshots retain the packed scales and codes, identify the host format in
+the high bits of the version field and require the same format on restore.
+Existing F32 snapshots keep their original encoding. Multi-sequence and
+shared batch contexts and bidirectional encoders require the F32 setting.
+
+For Qwen3.5-35B-A3B, 30 DeltaNet layers use 62.8125 MiB of F32 state.
+The remaining ten layers have two KV heads of width 256. These capacity
+calculations assume a 128 MiB host cache budget with no rollback slots.
+
+| Host format | Bytes per position | Host KV + recurrent state at 2,048 positions | Maximum positions |
+| --- | ---: | ---: | ---: |
+| F32 | 40,960 | 142.81 MiB | 1,668 |
+| F16 | 20,480 | 102.81 MiB | 3,337 |
+| Q8_0 | 10,880 | 84.06 MiB | 6,282 |
+
+On Apple M4 the [full UD-Q2_K_XL replay](../tests/reference/qwen35moe-35b.json)
+allocated 2,048 positions within the 128 MiB budget for both compact formats.
+Metal used 2,016.85 MiB of weights, 18 dynamic expert slots per block and
+the same KV format as the host. Each run matched the eight greedy IDs.
+The figures below are maximum absolute differences across the pinned CPU
+reference's top 16 logits at each step on the short arithmetic prompt.
+
+| Host KV | CPU error | Metal error | Host KV + recurrent state | Metal KV |
+| --- | ---: | ---: | ---: | ---: |
+| F16 | 0.8792 | 1.6057 | 102.81 MiB | 40 MiB |
+| Q8_0 | 0.9499 | 0.9512 | 84.06 MiB | 21.25 MiB |
+
+`context.cache_bytes()` counts host KV, recurrent and rollback buffers.
+Weights, scratch space, snapshots and GPU memory require separate space.
+`model.max_cache_positions()` assumes no rollback slots. `new_context`
+also checks the cost of any requested slots.
+
+To run the optional full-weight test above with the default 128 MiB host
+budget, set `LLAMA_V_TEST_HOST_KV_TYPE=f16` or `q8_0`. Leave
+`LLAMA_V_TEST_GPU_KV_TYPE` unset to test the inherited device format.
 
 ### Reproduce the offload checks
 

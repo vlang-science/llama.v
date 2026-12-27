@@ -189,15 +189,18 @@ flowchart TB
 | `--gpu-experts dynamic` | `auto` と同じ予算で開始し、各層で最近よく選ばれる Expert に GPU の枠を入れ替えます。 |
 | `--gpu-experts 0,3,7` | 各 GPU 担当層で指定 ID の Expert を GPU に置きます。ルーターの選択数や選択方法は変わりません。 |
 | `--gpu-attention` | GPU 担当層の通常の因果 Attention を GPU で計算し、KV キャッシュを GPU に保持します。 |
-| `--gpu-kv-type TYPE` | キーと値の保存形式を `f32`（既定）、`f16`、`q8_0` から選びます。`--gpu-attention` が必要です。 |
+| `--host-kv-type TYPE` | RAM に保持するキーと値の形式を `f32`（既定）、`f16`、`q8_0` から選びます。CPU 単独でも GPU 併用時でも使えます。 |
+| `--gpu-kv-type TYPE` | `--gpu-attention` で使う GPU の KV 形式です。省略するとホストと同じ形式になります。 |
 | `--cpu-moe` | 層数指定と併用すると、ルーターの射影は各層の配置に従い、選ばれた Expert は CPU で実行します。 |
 | `--gpu-budget-mib N` | GPU に配置する重みの上限を MiB で指定します。別途、作業領域と余裕分も空きメモリに収めます。 |
 
 正の層数または `auto` を指定してバックエンドを省略すると、ビルドに含まれる最初の GPU バックエンドを選びます。`--n-gpu-layers` を省略した場合は従来の動作です。V API では `engine.open_model` に `backend: .cuda, n_gpu_layers: -1` を渡すと自動配置になります。`cpu_moe: true` でルーティング対象の Expert を RAM に置けます。
 
-これらのオプションは `--n-gpu-layers` に正の数か `auto` を指定して使います。`--gpu-experts` と `--cpu-moe` は併用できません。V API では `gpu_experts: []int{}` で自動配置、`gpu_attention: true` で単一系列の GPU Attention を有効にします。複数系列のバッチでは `--gpu-attention` を省略して CPU の Attention を使います。
+GPU Attention と Expert 配置は `--n-gpu-layers` に正の数か `auto` を指定して使います。`--gpu-experts` と `--cpu-moe` は併用できません。V API では `gpu_experts: []int{}` で自動配置、`gpu_attention: true` で単一系列の GPU Attention を有効にします。複数系列のバッチでは `--gpu-attention` を省略して CPU の Attention を使います。
 
-GPU のキャッシュを小さくするには `--gpu-attention --gpu-kv-type f16` または `--gpu-attention --gpu-kv-type q8_0` を追加します。V API では `gpu_attention: true` と一緒に `gpu_kv_type: .fp16` または `.q8_0` を指定します。GPU の KV 容量は F16 で F32 の半分、Q8_0 ではヘッド幅が 32 の倍数なら約 27% になります。どちらも生成結果が変わる場合があります。状態保存用に CPU 側には F32 の控えを残すため、ホスト側の必要容量は変わりません。
+単一系列で RAM を節約するには `--host-kv-type q8_0` を指定します。`--gpu-attention` と併用すると、GPU にも圧縮した行をそのまま転送します。`--gpu-kv-type` は省略するか、ホストの圧縮形式に合わせてください。GPU 側だけを圧縮するには、ホストを既定のまま `--gpu-attention --gpu-kv-type q8_0` を使います。KV 容量は F16 で F32 の半分、Q8_0 ではヘッド幅が 32 の倍数なら約 27% になります。どちらも生成結果が変わることがあります。再帰状態は F32 のままです。
+
+V API では `engine.open_model` に `host_kv_type: .fp16` または `.q8_0` を渡します。GPU 側を明示するには `gpu_attention: true` と `gpu_kv_type` を併用します。`model.max_cache_positions()` はホスト形式を考慮し、`context.cache_bytes()` はロールバック領域を含むホストキャッシュの確保量を返します。複数系列と共有キャッシュのバッチではホストに F32 が必要です。
 
 V API で動的配置を使う場合は `dynamic_experts: true` を指定し、`gpu_experts` は省略します。CLI で `--gpu-experts` を指定すると、終了時に CPU と GPU で処理した Expert の延べ数、入れ替えの完了回数と転送量を標準エラーに表示します。`context.expert_stats()` でも取得できます。同じプロンプトと予算で `auto` と `dynamic` を比較してください。同じ Expert が繰り返し選ばれる場合に有効ですが、転送が増えると遅くなることもあります。
 
@@ -300,7 +303,7 @@ CLI は V の `engine` モジュールを経由します。`engine.open_model` �
 
 Qwen3.5 と LFM2 では、コンテキスト作成時に `recurrent_rollback_slots` を指定すると、直近の対応するデコードの末尾を取り消せます。単一系列では `Context.rollback_recurrent`、バッチ内の系列では `BatchContext.remove_sequence_range` を使います。 [巻き戻しの条件と比較テスト](docs/engine-parity.md#recurrent-state-rollback)
 
-`context.save_state` で KV キャッシュ、再帰状態、直近のロジットをバイト列として保存できます。同じ GGUF を開き、保存済みトークン列が入るコンテキストに `context.restore_state` で復元します。直近のロジットは `context.logits` で取得できます。 [状態の保存と復元の使用例](engine_api_test.v)
+`context.save_state` で KV キャッシュ、再帰状態、直近のロジットをバイト列として保存できます。同じ GGUF とホスト KV 形式を使い、保存済みトークン列が入るコンテキストに `context.restore_state` で復元します。直近のロジットは `context.logits` で取得できます。 [状態の保存と復元の使用例](engine_api_test.v)
 
 - リトルエンディアンの GGUF v2 と v3 に対応します。対象は `llama`、`qwen2`、`qwen3`、`qwen3moe`、テキスト推論用の `qwen35` と `qwen35moe`、Qwen3-VL と Qwen3-ASR の `qwen3vl`、`gemma`、`gemma2`、`gemma3`、密モデルと MoE のテキスト推論用の `gemma4`、`gemma-embedding`、`gemma-embedding2`、`gpt2`、`phi3`、`bitnet`、および因果推論用の密モデル `lfm2` です。分割モデルは同じディレクトリに全ファイルを置き、先頭の `*-00001-of-*.gguf` を `-m` に指定します。Qwen3.5 はゲート付き全区間アテンションと Gated DeltaNet を組み合わせます。再帰状態は CPU で更新し、射影は選択したバックエンドで計算します。
 - GGUF ローダーは固定版の全36テンソル型について保存形式を検証します。Q4_1 と Q5_1 の射影は Q8_1 に丸めた活性値を使います。 [テンソルと射影の検証結果](docs/engine-parity.md#auxiliary-gguf-tensors-and-q8_1-projections)
