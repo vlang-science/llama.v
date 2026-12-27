@@ -320,7 +320,7 @@ fn (weights Gemma4InputWeights) inputs(x []f32, token int, c Config, mut backend
 	return projected
 }
 
-fn (weights &AttentionWeights) gemma4_cached_query(normed []f32, c Config, owns_cache bool, offset int, cosine []f32, sine []f32, mut cache KvCache, mut backend ProjectorHandle) ![]f32 {
+fn (weights &AttentionWeights) gemma4_cached_query(normed []f32, c Config, owns_cache bool, base int, row int, cosine []f32, sine []f32, mut cache KvCache, mut backend ProjectorHandle) ![]f32 {
 	if !owns_cache && isnil(weights.wqkv) {
 		return backend.project(weights.wq, normed)
 	}
@@ -332,7 +332,7 @@ fn (weights &AttentionWeights) gemma4_cached_query(normed []f32, c Config, owns_
 			float32.scal_unitary(ggml_rms_scale(head, c.epsilon), mut head)
 		}
 		rotate(mut key, c.head_size, .split_half, cosine, sine)
-		cache.write_kv(offset, key, value)
+		cache.write_kv(base, row, c, key, value)!
 	}
 	return query
 }
@@ -358,7 +358,7 @@ fn (m &Model) forward_gemma4(mut x []f32, token int, position int, capacity int,
 		base := shape.cache_offset * stride
 		weights := layer.attention
 		mut query := weights.gemma4_cached_query(normed, layer_config, shape.cache_source == i,
-			base + row * layer_config.kv_size, cs, sn, mut cache, mut backend)!
+			base, row, cs, sn, mut cache, mut backend)!
 		rms_norm_heads(mut query, weights.q_norm, c.epsilon, norm_options)
 		rotate(mut query, layer_config.head_size, .split_half, cs, sn)
 		out := weights.project_cached(query, [], layer_config, position, position + 1, base,

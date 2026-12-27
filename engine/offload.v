@@ -179,7 +179,7 @@ fn new_offload_layout(g &Gguf, layers int, requested int, options ModelOptions) 
 	}
 	return &OffloadLayout{
 		selected:     selected
-		kv_type:      options.gpu_kv_type or { GpuKvType.fp32 }
+		kv_type:      options.gpu_kv_type or { options.host_kv_type }
 		expert_count: expert_count
 		expert_limit: expert_count
 		backend:      if options.backend == .cpu && requested != 0 { .gpu } else { options.backend }
@@ -450,14 +450,14 @@ fn (cache &KvCache) storage_bytes() u64 {
 	for state in cache.recurrent {
 		elements += u64(state.history.len) + u64(state.memory.len)
 	}
-	return elements * sizeof(f32)
+	return elements * sizeof(f32) + u64(cache.packed.len) * sizeof(u32)
 }
 
 fn offload_mib(bytes u64) string {
 	return '${f64(bytes) / (1024 * 1024):.2f} MiB'
 }
 
-fn (layout &OffloadLayout) report(arch string, plan &OffloadPlan, cache_bytes u64) {
+fn (layout &OffloadLayout) report(arch string, plan &OffloadPlan, cache_bytes u64, host_type GpuKvType) {
 	layers := layout.blocks.len
 	memory := plan.memory
 	hybrid := plan.gpu_layers > 0 && (plan.gpu_layers < layers || plan.experts.len < layout.expert_count
@@ -477,7 +477,7 @@ fn (layout &OffloadLayout) report(arch string, plan &OffloadPlan, cache_bytes u6
 		output := if layout.output[0].name in plan.tensors { 'GPU' } else { 'CPU' }
 		eprintln('Output projection: ${output}')
 	}
-	eprintln('KV cache + recurrent state (CPU): ${offload_mib(cache_bytes)}')
+	eprintln('KV cache + recurrent state (CPU): ${offload_mib(cache_bytes)} (KV ${host_type.label()})')
 	eprintln('Compute buffers (GPU, estimated): ${offload_mib(plan.workspace_bytes())}')
 	if plan.attention.buffers.len > 0 {
 		eprintln('GPU attention: ${plan.attention.buffers.len} layers, KV cache: ${offload_mib(plan.attention.kv_bytes)} (${plan.attention.kv_type.label()}), workspace: ${offload_mib(plan.attention.workspace_bytes())}')

@@ -113,9 +113,17 @@ fn (mut handle ProjectorHandle) device_attention(name string, query []f32, c Con
 	if handle.gpu_rows[name] < position {
 		// VSL's Vulkan buffer.load requires the full allocation. Other backends
 		// can copy only the initialized prefix, independent of total capacity.
-		restore = []u32{len: if plan.full_restore { words } else { position * row_words }}
-		for row in 0 .. position {
-			plan.kv_type.copy_row(mut restore[row * row_words..], cache, base, row, c)!
+		count := if plan.full_restore { words } else { position * row_words }
+		if cache.kv_type != .fp32 {
+			// The synchronous backend can read the layer directly. No second
+			// context-sized host buffer is needed during restore.
+			offset := cache.packed_offsets[base]
+			restore = cache.packed[offset..offset + count]
+		} else {
+			restore = []u32{len: count}
+			for row in 0 .. position {
+				plan.kv_type.copy_row(mut restore[row * row_words..], cache, base, row, c)!
+			}
 		}
 	}
 	call := AttentionCall{ name: name, heads: c.heads, input: input, output_size: plan.output_size, restore: restore }
@@ -125,6 +133,12 @@ fn (mut handle ProjectorHandle) device_attention(name string, query []f32, c Con
 }
 
 fn (kind GpuKvType) copy_row(mut dest []u32, cache &KvCache, base int, position int, c Config) ! {
+	if cache.kv_type != .fp32 {
+		start := cache.packed_offset(base, position, c)
+		words := kind.head_words(c.head_size) * c.kv_heads
+		copy(mut dest[..words], cache.packed[start..start + words])
+		return
+	}
 	offset := base + position * c.kv_size
 	end := offset + c.kv_size
 	kind.pack_row(mut dest, cache.keys[offset..end], cache.values[offset..end], c.head_size)!

@@ -199,7 +199,8 @@ fn test_offload_hardware_logits_and_context_reuse() ! {
 		for kind in [GpuKvType.fp16, .q8_0] {
 			verify_wide_attention(backend, kind, 256)!
 			verify_wide_attention(backend, kind, 35)!
-			verify_compact_snapshot(backend, kind)!
+			verify_compact_snapshot(backend, kind, false)!
+			verify_compact_snapshot(backend, kind, true)!
 		}
 		for count in [2, 5, -1] {
 			verify_device_logits(backend, count, false)!
@@ -529,12 +530,13 @@ fn reference_kv_head(kind GpuKvType, values []f32) ![]f32 {
 	}
 }
 
-fn verify_compact_snapshot(backend Backend, kind GpuKvType) ! {
+fn verify_compact_snapshot(backend Backend, kind GpuKvType, compact_host bool) ! {
 	mut model := open_model(expert_fixture(),
 		backend:       backend
 		n_gpu_layers:  4
 		gpu_attention: true
-		gpu_kv_type:   kind
+		gpu_kv_type:   if compact_host { none } else { ?GpuKvType(kind) }
+		host_kv_type:  if compact_host { kind } else { GpuKvType.fp32 }
 		gpu_experts:   [1, 3]
 	)!
 	defer { model.close() or { panic(err) } }
@@ -786,4 +788,87 @@ fn test_dynamic_rejects_ambiguous_or_inapplicable_settings() ! {
 		return
 	}
 	assert false, 'dynamic placement accepted for a dense model'
+}
+
+fn test_packed_host_attention_matches_rounded_f32_with_gqa() ! {
+	for width in [35, 256] {
+		c := Config{
+			context:      8
+			layers:       2
+			heads:        8
+			kv_heads:     2
+			head_size:    width
+			q_size:       8 * width
+			kv_size:      2 * width
+			alibi_slopes: alibi_slopes(8, 4)
+		}
+		base := c.kv_size * c.context
+		query := []f32{len: c.q_size, init: f32(index % 23 - 11) / 17}
+		for kind in [GpuKvType.fp16, .q8_0] {
+			mut compact := new_cache(c, 8, cache_byte_limit, kv_type: kind)!
+			mut rounded := new_cache(c, 8, cache_byte_limit)!
+			assert compact.keys.len == 0 && compact.values.len == 0
+			for position in 0 .. 8 {
+				k := []f32{len: c.kv_size, init: f32((index * 5 + position) % 71 - 35) / 23}
+				v := []f32{len: c.kv_size, init: f32((index * 7 + position) % 13 - 6) / 11}
+				compact.write_kv(base, position, c, k, v)!
+				for h in 0 .. 2 {
+					start := h * width
+					dst := base + position * c.kv_size + start
+					copy(mut rounded.keys[dst..dst + width], reference_kv_head(kind, k[start..start + width])!)
+					copy(mut rounded.values[dst..dst + width], reference_kv_head(kind, v[start..start + width])!)
+				}
+				for window in [0, 3] {
+					expect := attend_dense_cache(query, c, position, position + 1, base, window, &rounded)
+					got := attend_dense_cache(query, c, position, position + 1, base, window, &compact)
+					assert got == expect
+				}
+			}
+		}
+	}
+}
+
+fn test_packed_host_cache_snapshot_replays_across_capacities() ! {
+	for path in [stories_path(), expert_fixture()] {
+		for kind in [GpuKvType.fp16, .q8_0] {
+			verify_packed_host_snapshot(path, kind)!
+		}
+	}
+}
+
+fn verify_packed_host_snapshot(path string, kind GpuKvType) ! {
+	mut model := open_model(path, host_kv_type: kind)!
+	defer { model.close() or { panic(err) } }
+	mut source := model.new_context(16, recurrent_rollback_slots: 2)!
+	defer { source.close() }
+	mut dest := model.new_context(32)!
+	defer { dest.close() }
+	tokens := [1, 2, 3, 4]
+	first := source.decode(tokens)!
+	_, recurrent := model.config.cache_elements()
+	expected := u64(16 * model.config.host_kv_words(kind) + recurrent) * sizeof(u32)
+	assert source.cache_bytes() == expected + model.config.rollback_bytes(2, 16)
+	state := source.save_state()!
+	assert state.len == source.snapshot_size(4, state_header_size, true)!
+	next := source.decode([3, 1, 2])!
+	dest.decode([4, 3, 2, 1, 2])!
+	dest.restore_state(state)!
+	assert dest.logits()! == first
+	restored := dest.save_state()!
+	assert restored == state
+	replayed := dest.decode([3, 1, 2])!
+	assert replayed == next
+	dest.reset()!
+	restarted := dest.decode(tokens)!
+	assert restarted == first
+	mut plain := open_model(path)!
+	defer { plain.close() or { panic(err) } }
+	mut f32_dest := plain.new_context(32)!
+	defer { f32_dest.close() }
+	f32_dest.restore_state(state) or {
+		assert err.msg().contains('host KV type')
+		assert f32_dest.position == 0
+		return
+	}
+	assert false, 'different host KV layout accepted'
 }

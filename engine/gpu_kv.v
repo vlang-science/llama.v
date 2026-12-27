@@ -2,7 +2,7 @@ module engine
 
 import math
 
-// The numeric values also identify the device layout in shaders/attention.h.
+// Shared by host and device caches. The numeric values also identify the device layout in shaders/attention.h.
 pub enum GpuKvType {
 	fp32 = 0
 	fp16 = 1
@@ -10,15 +10,23 @@ pub enum GpuKvType {
 }
 
 pub fn parse_gpu_kv_type(name string) !GpuKvType {
+	return parse_kv_type(name, '--gpu-kv-type')
+}
+
+pub fn parse_host_kv_type(name string) !GpuKvType {
+	return parse_kv_type(name, '--host-kv-type')
+}
+
+fn parse_kv_type(name string, flag string) !GpuKvType {
 	return match name {
 		'f32' { GpuKvType.fp32 }
 		'f16' { GpuKvType.fp16 }
 		'q8_0' { GpuKvType.q8_0 }
-		else { return error('--gpu-kv-type expects f32, f16 or q8_0') }
+		else { return error('${flag} expects f32, f16 or q8_0') }
 	}
 }
 
-fn (kind GpuKvType) label() string {
+pub fn (kind GpuKvType) label() string {
 	return match kind {
 		.fp32 { 'F32' }
 		.fp16 { 'F16' }
@@ -65,7 +73,7 @@ fn (kind GpuKvType) pack_row(mut dst []u32, keys []f32, values []f32, width int)
 fn kv_half_pair(k f32, v f32) !u32 {
 	lo, hi := float_to_half(k), float_to_half(v)
 	if (lo & 0x7c00) == 0x7c00 || (hi & 0x7c00) == 0x7c00 {
-		return error('GPU KV value or scale exceeds finite binary16 range, use --gpu-kv-type f32')
+		return error('KV value or scale exceeds finite binary16 range, use F32 KV storage')
 	}
 	return u32(lo) | (u32(hi) << 16)
 }
@@ -88,7 +96,7 @@ fn pack_q8_group(mut dst []u32, values []f32) !f32 {
 	mut peak := f32(0)
 	for value in values {
 		if math.is_nan(value) || math.is_inf(value, 0) {
-			return error('non-finite GPU KV input')
+			return error('non-finite KV input')
 		}
 		peak = math.max(peak, math.abs(value))
 	}

@@ -41,7 +41,8 @@ const usage = 'Usage: llama-v -m MODEL.gguf [options]
       --n-gpu-layers N  Offload projections in the last N blocks (0 = CPU, auto = fit device memory)
       --gpu-experts IDS  MoE placement per GPU layer (auto, dynamic, or IDs such as 0,3,7)
       --gpu-attention    Run causal attention with a persistent GPU KV cache
-      --gpu-kv-type TYPE GPU KV storage with --gpu-attention (f32, f16 or q8_0, default f32)
+      --host-kv-type TYPE Host KV storage (f32, f16 or q8_0, default f32)
+      --gpu-kv-type TYPE GPU KV with --gpu-attention (defaults to --host-kv-type)
       --cpu-moe         Keep routed expert weights on CPU with --n-gpu-layers
       --model-draft PATH       Draft GGUF for speculative decoding
       --spec-type MODE         draft-simple, ngram-simple, ngram-map-k, ngram-map-k4v, ngram-mod, ngram-cache, or none
@@ -135,6 +136,7 @@ fn budget_bytes(flag string, value string) !u64 {
 fn parse_options(args []string) !Options {
 	mut opts := Options{}
 	mut explicit_cpu := false
+	mut host_kv_set := false
 	for i := 0; i < args.len; i++ {
 		arg := args[i]
 		match arg {
@@ -184,7 +186,8 @@ fn parse_options(args []string) !Options {
 			'-j', '--json-schema', '-jf', '--json-schema-file',
 			'--pooling', '--embd-normalize', '--lora', '--lora-scaled', '--control-vector',
 			'--control-vector-scaled',
-			'--backend', '--n-gpu-layers', '--gpu-experts', '--gpu-kv-type', '--model-draft', '-md',
+			'--backend', '--n-gpu-layers', '--gpu-experts', '--host-kv-type', '--gpu-kv-type',
+			'--model-draft', '-md',
 			'--spec-draft-model',
 			'--spec-draft-n-max',
 			'--spec-draft-n-min', '--spec-draft-p-min', '--draft-p-min', '--spec-type',
@@ -236,6 +239,11 @@ fn parse_options(args []string) !Options {
 					'--backend' {
 						opts.engine.backend = engine.parse_backend(value)!
 						explicit_cpu = opts.engine.backend == .cpu
+					}
+					'--host-kv-type' {
+						if host_kv_set { return error('specify --host-kv-type only once') }
+						host_kv_set = true
+						opts.engine.host_kv_type = engine.parse_host_kv_type(value)!
 					}
 					'--gpu-kv-type' {
 						if opts.engine.gpu_kv_type != none {
@@ -384,9 +392,7 @@ fn parse_options(args []string) !Options {
 	if opts.model == '' {
 		return error('specify a model with --model')
 	}
-	if opts.engine.gpu_kv_type != none && !opts.engine.gpu_attention {
-		return error('--gpu-kv-type requires --gpu-attention')
-	}
+	opts.engine.validate_kv_types()!
 	has_experts := opts.engine.dynamic_experts || opts.engine.gpu_experts != none
 	if has_experts && opts.engine.cpu_moe {
 		return error('--gpu-experts cannot be combined with --cpu-moe')
@@ -625,6 +631,10 @@ fn run(opts Options) ! {
 	}
 	cache_positions := prompt_positions + steps - 1
 	mut session := model.new_context(cache_positions, control_vector: control_vector)!
+	if opts.engine.host_kv_type != .fp32 && opts.engine.n_gpu_layers == none {
+		mib := f64(session.cache_bytes()) / (1024 * 1024)
+		eprintln('Host KV (${opts.engine.host_kv_type.label()}) + recurrent state: ${mib:.2f} MiB for ${cache_positions} positions')
+	}
 	defer {
 		if opts.engine.dynamic_experts || opts.engine.gpu_experts != none {
 			stats := session.expert_stats()

@@ -43,7 +43,7 @@ fn (mut model Model) new_projector_handle(options ContextOptions, cache_bytes u6
 	} else {
 		device, placement := model.offload.acquire_context(positions)!
 		plan = placement
-		model.offload.report(model.arch, &placement, cache_bytes)
+		model.offload.report(model.arch, &placement, cache_bytes, model.options.host_kv_type)
 		device
 	}
 	return &ProjectorHandle{

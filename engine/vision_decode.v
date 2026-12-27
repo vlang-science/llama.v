@@ -85,7 +85,7 @@ fn (m &Model) forward_image(rows [][]f32, begin int, capacity int, need_logits b
 				ggml_rope_angles(c.rope_width, c.rope_base, c.rope_factor, position)
 			}
 			normalized := rms_norm(row, layer.attn_norm, c.epsilon, norm_options)
-			query, _ := layer.attention.cache_query(normalized, c, layer_start + position * c.kv_size,
+			query, _ := layer.attention.cache_query(normalized, c, layer_start, position,
 				cosine, sine, mut cache, mut backend)!
 			queries << query
 		}

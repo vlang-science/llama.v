@@ -46,6 +46,9 @@ fn (mut model Model) make_batch_context(sequence_positions map[int]int, shared_c
 	if model.config.bidirectional {
 		return error('this model provides bidirectional embeddings. Use Model.embed')
 	}
+	if model.options.host_kv_type != .fp32 {
+		return error('compact host KV requires a single sequence, use new_context or F32 for batch contexts')
+	}
 	if sequence_positions.len == 0 {
 		return error('a batch context needs at least one sequence')
 	}
@@ -70,7 +73,7 @@ fn (mut model Model) make_batch_context(sequence_positions map[int]int, shared_c
 			rollback_bytes := model.config.rollback_bytes(options.recurrent_rollback_slots,
 				positions)
 			bytes := u64(2 * attention * positions + recurrent) * sizeof(f32) + rollback_bytes
-			if bytes > remaining || i64(positions) > model.config.max_cache_positions(remaining - rollback_bytes) {
+			if bytes > remaining || i64(positions) > model.config.max_cache_positions(remaining - rollback_bytes, .fp32) {
 				return error('batch sequence caches exceed the context cache budget')
 			}
 			remaining -= bytes
