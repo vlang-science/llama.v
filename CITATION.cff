@@ -9,8 +9,8 @@ authors:
 repository-code: "https://github.com/vlang-science/llama.v"
 url: "https://vlang-science.github.io/llama.v/"
 license: MIT
-version: "0.1.0"
-date-released: "2026-12-11"
+version: "0.2.0"
+date-released: "2026-12-28"
 keywords:
   - vlang
   - llama
