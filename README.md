@@ -88,7 +88,7 @@ make compat-bins
 
 ```sh
 ./llama-server -m models/stories260K.gguf --host 127.0.0.1 --port 8080 \
-  --alias stories-260k -c 512 -np 2 --api-key sk-local-dev --metrics --slots
+  --alias stories-260k -c 512 -np 2 --api-key "$LLAMA_API_KEY" --metrics --slots
 ```
 
 Supported endpoints:
@@ -100,7 +100,7 @@ Supported endpoints:
 
 ```sh
 curl -s http://127.0.0.1:8080/v1/chat/completions \
-  -H "Authorization: Bearer sk-local-dev" \
+  -H "Authorization: Bearer $LLAMA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"model":"stories-260k","messages":[{"role":"user","content":"Once upon a time"}],"max_tokens":16,"temperature":0}'
 ```

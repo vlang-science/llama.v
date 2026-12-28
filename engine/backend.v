@@ -75,7 +75,11 @@ fn (mut model Model) new_projector_handle(options ContextOptions, cache_bytes u6
 	loras := model.resolve_loras(options.loras)!
 	model.validate_control_vector(options.control_vector)!
 	mut plan := ?OffloadPlan(none)
-	pool := model.ensure_projection_pool()
+	pool := if model.options.backend == .opencl {
+		&ProjectionPool(unsafe { nil })
+	} else {
+		model.ensure_projection_pool()
+	}
 	projector := if isnil(model.offload) {
 		new_projector_with_pool(model.options.backend, pool, model.options.threads)!
 	} else {

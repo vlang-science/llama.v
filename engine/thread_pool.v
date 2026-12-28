@@ -15,35 +15,41 @@ struct PoolJob {
 	func    fn (int, int) = unsafe { nil }
 }
 
-// ProjectionPool maintains a fixed set of persistent worker threads synchronized
-// by two reusable barriers so CPU matvec projections avoid per-call thread spawns.
+// ProjectionPool maintains a lazily spawned set of persistent worker threads
+// synchronized by two reusable barriers so CPU matvec projections avoid
+// per-call thread spawns while tiny or GPU-only models spawn zero threads.
 @[heap]
 struct ProjectionPool {
 	pool_size int
-	start     &sync.Barrier
-	done      &sync.Barrier
 mut:
-	dispatch_mu &sync.Mutex = sync.new_mutex()
+	dispatch_mu &sync.Mutex   = sync.new_mutex()
+	start       &sync.Barrier = unsafe { nil }
+	done        &sync.Barrier = unsafe { nil }
 	workers     []thread
 	job         PoolJob
+	started     bool
 	shutdown    bool
 	closed      bool
 }
 
 fn new_projection_pool(pool_size int) &ProjectionPool {
 	n := math.max(1, math.min(pool_size, max_projection_workers))
-	mut pool := &ProjectionPool{
+	return &ProjectionPool{
 		pool_size: n
-		start:     sync.new_barrier(n)
-		done:      sync.new_barrier(n)
 	}
-	if n > 1 {
-		pool.workers = []thread{cap: n - 1}
-		for id in 1 .. n {
-			pool.workers << spawn projection_pool_worker(mut pool, id)
-		}
+}
+
+fn (mut pool ProjectionPool) ensure_started() {
+	if pool.started || pool.pool_size <= 1 {
+		return
 	}
-	return pool
+	pool.start = sync.new_barrier(pool.pool_size)
+	pool.done = sync.new_barrier(pool.pool_size)
+	pool.workers = []thread{cap: pool.pool_size - 1}
+	for id in 1 .. pool.pool_size {
+		pool.workers << spawn projection_pool_worker(mut pool, id)
+	}
+	pool.started = true
 }
 
 fn projection_pool_worker(mut pool ProjectionPool, id int) {
@@ -91,6 +97,7 @@ fn (mut pool ProjectionPool) execute(rows int, requested_workers int, project fn
 		project(0, rows)
 		return
 	}
+	pool.ensure_started()
 	pool.job = PoolJob{
 		rows:    rows
 		workers: workers
@@ -113,14 +120,17 @@ fn (mut pool ProjectionPool) close() {
 	}
 	pool.closed = true
 	pool.shutdown = true
-	if pool.pool_size > 1 {
+	was_started := pool.started
+	if was_started && pool.pool_size > 1 {
 		pool.start.wait()
 	}
 	pool.dispatch_mu.unlock()
-	for worker in pool.workers {
-		worker.wait()
+	if was_started {
+		for worker in pool.workers {
+			worker.wait()
+		}
+		pool.workers.clear()
 	}
-	pool.workers.clear()
 }
 
 fn effective_thread_limit(requested int) int {
