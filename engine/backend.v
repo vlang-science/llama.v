@@ -20,6 +20,39 @@ enum Q8ActivationMode {
 	opencl_integer
 }
 
+struct ForwardScratch {
+mut:
+	x        []f32
+	normed   []f32
+	q        []f32
+	k        []f32
+	v        []f32
+	qkv      []f32
+	attended []f32
+	scores   []f32
+	attn_out []f32
+	gate     []f32
+	up       []f32
+	ffn_out  []f32
+	logits   []f32
+	cosine   []f32
+	sine     []f32
+}
+
+@[inline]
+fn ensure_f32_buf(mut buf []f32, size int) {
+	if buf.len != size {
+		buf = []f32{len: size}
+	}
+}
+
+@[inline]
+fn ensure_f32_cap(mut buf []f32, min_size int) {
+	if buf.len < min_size {
+		buf = []f32{len: min_size}
+	}
+}
+
 @[heap]
 struct ProjectorHandle {
 	round_q4_0 bool
@@ -32,6 +65,7 @@ mut:
 	projector          ProjectionDevice
 	gpu_rows           map[string]int
 	expert_cache       ExpertCache
+	scratch            ForwardScratch
 }
 
 fn (mut model Model) new_projector_handle(options ContextOptions, cache_bytes u64, positions int) !&ProjectorHandle {
@@ -159,12 +193,54 @@ fn (handle &ProjectorHandle) project_on(mut projector ProjectionDevice, weight &
 	return projector.project(weight, projection_activations(weight.kind, input))
 }
 
+fn (mut handle ProjectorHandle) project_into(weight &WeightMatrix, input []f32, mut output []f32) ! {
+	if handle.plan == none && handle.loras.len == 0 && handle.projector is CpuProjector {
+		weight.check_input(input)!
+		if !weight.kind.is_quantized() {
+			project_f32_into(weight.dense.data.data, weight.rows, weight.cols, input, mut output)!
+			if weight.scales.len > 0 {
+				weight.apply_scales(mut output)
+			}
+			return
+		}
+		if (weight.kind == .q4_0 && !handle.round_q4_0)
+			|| (weight.kind == .q8_0 && handle.q8_activation_mode == .unrounded) {
+			project_quantized(weight.packed, weight.kind, input, mut output)!
+			if weight.scales.len > 0 {
+				weight.apply_scales(mut output)
+			}
+			return
+		}
+		if weight.kind in [.q4_k, .q5_k, .q6_k] {
+			activations := projection_activations(weight.kind, input)
+			project_quantized(weight.packed, weight.kind, activations, mut output)!
+			if weight.scales.len > 0 {
+				weight.apply_scales(mut output)
+			}
+			return
+		}
+	}
+	res := handle.project(weight, input)!
+	unsafe {
+		C.memcpy(output.data, res.data, uint(weight.rows) * sizeof(f32))
+	}
+}
+
+fn (mut handle ProjectorHandle) embedding_into(weight &WeightMatrix, token int, mut output []f32) ! {
+	weight.row_into(token, mut output)
+	for selection in handle.loras {
+		pair := selection.adapter.weights[weight.name] or { continue }
+		delta := handle.project_weight(pair.b[0], pair.a[0].row(token))!
+		simd_axpy_in_place(selection.weight_scale(pair.rank), delta, mut output)
+	}
+}
+
 fn (mut handle ProjectorHandle) embedding(weight &WeightMatrix, token int) ![]f32 {
 	mut output := weight.row(token)
 	for selection in handle.loras {
 		pair := selection.adapter.weights[weight.name] or { continue }
 		delta := handle.project_weight(pair.b[0], pair.a[0].row(token))!
-		float32.axpy_unitary(selection.weight_scale(pair.rank), delta, mut output)
+		simd_axpy_in_place(selection.weight_scale(pair.rank), delta, mut output)
 	}
 	return output
 }
@@ -256,8 +332,7 @@ fn (mut backend CpuProjector) project(weight &WeightMatrix, input []f32, options
 		return output
 	}
 	mut output := []f32{len: weight.rows}
-	blas.sgemv(.no_trans, weight.rows, weight.cols, 1.0, weight.dense.data.data, weight.cols,
-		input, 1, 0.0, mut output, 1)
+	project_f32_into(weight.dense.data.data, weight.rows, weight.cols, input, mut output)!
 	return output
 }
 

@@ -95,23 +95,64 @@ fn (layer &AttentionWeights) project_qkv(normed []f32, c Config, mut backend Pro
 	return q, k, v
 }
 
-fn add_bias(mut values []f32, bias []f32) {
-	for i, value in bias {
-		values[i] += value
+fn (layer &AttentionWeights) project_qkv_into(normed []f32, c Config, mut backend ProjectorHandle, mut q []f32, mut k []f32, mut v []f32) ! {
+	if !isnil(layer.wqkv) {
+		total := c.q_size + 2 * c.kv_size
+		ensure_f32_buf(mut backend.scratch.qkv, total)
+		mut qkv := unsafe { backend.scratch.qkv }
+		backend.project_into(layer.wqkv, normed, mut qkv)!
+		add_bias(mut qkv, layer.qkv_bias)
+		end_key := c.q_size + c.kv_size
+		unsafe {
+			C.memcpy(q.data, qkv.data, uint(c.q_size) * sizeof(f32))
+			C.memcpy(k.data, &f32(qkv.data) + c.q_size, uint(c.kv_size) * sizeof(f32))
+			C.memcpy(v.data, &f32(qkv.data) + end_key, uint(c.kv_size) * sizeof(f32))
+		}
+		add_bias(mut q, layer.q_bias)
+		add_bias(mut k, layer.k_bias)
+		add_bias(mut v, layer.v_bias)
+		return
 	}
+	backend.project_into(layer.wq, normed, mut q)!
+	backend.project_into(layer.wk, normed, mut k)!
+	if isnil(layer.wv) {
+		unsafe {
+			C.memcpy(v.data, k.data, uint(c.kv_size) * sizeof(f32))
+		}
+	} else {
+		backend.project_into(layer.wv, normed, mut v)!
+	}
+	add_bias(mut q, layer.q_bias)
+	add_bias(mut k, layer.k_bias)
+	add_bias(mut v, layer.v_bias)
+}
+
+@[direct_array_access]
+fn add_bias(mut values []f32, bias []f32) {
+	if bias.len == 0 {
+		return
+	}
+	simd_add_in_place(mut values, bias)
 }
 
 @[direct_array_access]
 fn normalize(x []f32, weight []f32, bias []f32, epsilon f32, options RmsNormOptions) []f32 {
+	mut out := []f32{len: x.len}
+	normalize_into(x, weight, bias, epsilon, options, mut out)
+	return out
+}
+
+@[direct_array_access]
+fn normalize_into(x []f32, weight []f32, bias []f32, epsilon f32, options RmsNormOptions, mut out []f32) {
 	if weight.len > 0 && bias.len == 0 {
-		return rms_norm(x, weight, epsilon, options)
+		rms_norm_into(x, weight, epsilon, options, mut out)
+		return
 	}
 	mut sum := f64(0)
 	for value in x {
 		sum += value
 	}
 	mean := f32(sum) / f32(x.len)
-	mut out := []f32{len: x.len}
 	mut variance := f64(0)
 	for i, value in x {
 		delta := value - mean
@@ -126,5 +167,4 @@ fn normalize(x []f32, weight []f32, bias []f32, epsilon f32, options RmsNormOpti
 		out[i] *= value
 	}
 	add_bias(mut out, bias)
-	return out
 }

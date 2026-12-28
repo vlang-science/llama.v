@@ -792,9 +792,19 @@ fn new_cache(c Config, positions int, max_bytes u64, options CacheOptions) !KvCa
 
 @[direct_array_access]
 fn rms_scale(x []f32, epsilon f32) f32 {
-	mut squares := f64(0)
-	for value in x {
-		squares += f64(value) * value
+	xp := unsafe { &f32(x.data) }
+	mut acc := simd.splat_f32x8(0)
+	mut i := 0
+	for ; i + 8 <= x.len; i += 8 {
+		v := load_f32x8_ptr(unsafe { xp + i })
+		acc = acc + v * v
+	}
+	lanes := acc.to_array()
+	mut squares := f64(lanes[0]) + f64(lanes[1]) + f64(lanes[2]) + f64(lanes[3]) + f64(lanes[4]) +
+		f64(lanes[5]) + f64(lanes[6]) + f64(lanes[7])
+	for ; i < x.len; i++ {
+		v := x[i]
+		squares += f64(v) * f64(v)
 	}
 	return f32(1.0 / math.sqrt(squares / x.len + epsilon))
 }
@@ -820,34 +830,49 @@ fn (options RmsNormOptions) scale(x []f32, epsilon f32) f32 {
 }
 
 @[direct_array_access]
-fn rms_norm(x []f32, weight []f32, epsilon f32, options RmsNormOptions) []f32 {
+fn rms_norm_into(x []f32, weight []f32, epsilon f32, options RmsNormOptions, mut out []f32) {
 	scale := options.scale(x, epsilon)
 	scale_v := simd.splat_f32x8(scale)
-	mut out := []f32{len: x.len}
+	xp := unsafe { &f32(x.data) }
+	wp := unsafe { &f32(weight.data) }
+	op := unsafe { &f32(out.data) }
 	mut i := 0
 	for ; i + 8 <= x.len; i += 8 {
-		xv := simd.load_f32x8_at(x, i)
-		wv := simd.load_f32x8_at(weight, i)
-		(xv * scale_v * wv).store_at(mut out, i)
+		unsafe {
+			xv := load_f32x8_ptr(xp + i)
+			wv := load_f32x8_ptr(wp + i)
+			store_f32x8_ptr(op + i, xv * scale_v * wv)
+		}
 	}
 	for ; i < x.len; i++ {
 		out[i] = x[i] * scale * weight[i]
 	}
+}
+
+@[direct_array_access]
+fn rms_norm(x []f32, weight []f32, epsilon f32, options RmsNormOptions) []f32 {
+	mut out := []f32{len: x.len}
+	rms_norm_into(x, weight, epsilon, options, mut out)
 	return out
 }
 
 @[direct_array_access]
 fn rms_norm_heads(mut x []f32, weight []f32, epsilon f32, options RmsNormOptions) {
-	for start := 0; start < x.len; start += weight.len {
-		scale := options.scale(unsafe { x[start..start + weight.len] }, epsilon)
+	xp := unsafe { &f32(x.data) }
+	wp := unsafe { &f32(weight.data) }
+	wlen := weight.len
+	for start := 0; start < x.len; start += wlen {
+		scale := options.scale(unsafe { x[start..start + wlen] }, epsilon)
 		scale_v := simd.splat_f32x8(scale)
 		mut i := 0
-		for ; i + 8 <= weight.len; i += 8 {
-			xv := simd.load_f32x8_at(x, start + i)
-			wv := simd.load_f32x8_at(weight, i)
-			(xv * scale_v * wv).store_at(mut x, start + i)
+		for ; i + 8 <= wlen; i += 8 {
+			unsafe {
+				xv := load_f32x8_ptr(xp + start + i)
+				wv := load_f32x8_ptr(wp + i)
+				store_f32x8_ptr(xp + start + i, xv * scale_v * wv)
+			}
 		}
-		for ; i < weight.len; i++ {
+		for ; i < wlen; i++ {
 			x[start + i] = x[start + i] * scale * weight[i]
 		}
 	}
@@ -855,32 +880,26 @@ fn rms_norm_heads(mut x []f32, weight []f32, epsilon f32, options RmsNormOptions
 
 @[direct_array_access]
 fn rotate(mut x []f32, head_size int, layout RopeLayout, cosine []f32, sine []f32) {
+	if cosine.len == 0 {
+		return
+	}
 	stride, pair_offset := if layout == .split_half { 1, cosine.len } else { 2, 1 }
 	for start := 0; start < x.len; start += head_size {
 		for pair in 0 .. cosine.len {
 			i := start + pair * stride
 			j := i + pair_offset
 			first, second := x[i], x[j]
-			x[i] = first * cosine[pair] - second * sine[pair]
-			x[j] = first * sine[pair] + second * cosine[pair]
+			c_val := cosine[pair]
+			s_val := sine[pair]
+			x[i] = first * c_val - second * s_val
+			x[j] = first * s_val + second * c_val
 		}
 	}
 }
 
 @[direct_array_access]
 fn softmax(mut values []f32) {
-	maximum := float32.max_unitary(values)
-	max_v := simd.splat_f32x8(maximum)
-	mut i := 0
-	for ; i + 8 <= values.len; i += 8 {
-		(simd.load_f32x8_at(values, i) - max_v).store_at(mut values, i)
-	}
-	for ; i < values.len; i++ {
-		values[i] -= maximum
-	}
-	float32.exp_unitary_to(mut values, values)
-	sum := float32.sum_unitary(values)
-	float32.scal_unitary(1.0 / sum, mut values)
+	simd_softmax_in_place(mut values, values.len)
 }
 
 @[params]
@@ -909,23 +928,112 @@ fn alibi_slopes(heads int, maximum_bias f32) []f32 {
 fn attention(query []f32, keys []f32, values []f32, c Config, position int, mask AttentionMask) []f32 {
 	mut result := []f32{len: c.q_size}
 	mut scores := []f32{len: position + 1}
+	attention_into(query, keys, values, c, position, mask, mut result, mut scores)
+	return result
+}
+
+@[direct_array_access]
+fn attention_into(query []f32, keys []f32, values []f32, c Config, position int, mask AttentionMask, mut result []f32, mut scores []f32) {
+	n_pos := position + 1
 	scale := causal_attention_scale(c)
 	group_size := c.heads / c.kv_heads
+	head_size := c.head_size
+	kv_size := c.kv_size
 	attention_cap := c.gemma.attention_cap
+	qp := unsafe { &f32(query.data) }
+	kp := unsafe { &f32(keys.data) }
+	vp := unsafe { &f32(values.data) }
+	rp := unsafe { &f32(result.data) }
+	sp := unsafe { &f32(scores.data) }
+
+	if mask.rows.len == 0 && mask.cells.len == 0 && attention_cap == 0 && c.alibi_slopes.len == 0 {
+		if head_size == 8 {
+			for head in 0 .. c.heads {
+				q_start := head * 8
+				kv_head := (head / group_size) * 8
+				qv := load_f32x8_ptr(unsafe { qp + q_start })
+				mut k_ptr := unsafe { kp + kv_head }
+				for time in 0 .. n_pos {
+					scores[time] = (qv * load_f32x8_ptr(k_ptr)).sum() * scale
+					k_ptr = unsafe { k_ptr + kv_size }
+				}
+				simd_softmax_in_place(mut scores, n_pos)
+				mut out_v := simd.splat_f32x8(0)
+				mut v_ptr := unsafe { vp + kv_head }
+				mut t := 0
+				for ; t + 4 <= n_pos; t += 4 {
+					unsafe {
+						out_v = out_v + load_f32x8_ptr(v_ptr) * simd.splat_f32x8(sp[t])
+						out_v = out_v + load_f32x8_ptr(v_ptr + kv_size) * simd.splat_f32x8(sp[t + 1])
+						out_v = out_v +
+							load_f32x8_ptr(v_ptr + 2 * kv_size) * simd.splat_f32x8(sp[t + 2])
+						out_v = out_v +
+							load_f32x8_ptr(v_ptr + 3 * kv_size) * simd.splat_f32x8(sp[t + 3])
+						v_ptr += 4 * kv_size
+					}
+				}
+				for ; t < n_pos; t++ {
+					unsafe {
+						out_v = out_v + load_f32x8_ptr(v_ptr) * simd.splat_f32x8(sp[t])
+						v_ptr += kv_size
+					}
+				}
+				store_f32x8_ptr(unsafe { rp + q_start }, out_v)
+			}
+			return
+		}
+		unsafe {
+			C.memset(rp, 0, uint(c.q_size) * sizeof(f32))
+		}
+		for head in 0 .. c.heads {
+			q_start := head * head_size
+			q_ptr := unsafe { qp + q_start }
+			kv_head := (head / group_size) * head_size
+			mut k_ptr := unsafe { kp + kv_head }
+			for time in 0 .. n_pos {
+				scores[time] = simd_dot_f32(q_ptr, k_ptr, head_size) * scale
+				k_ptr = unsafe { k_ptr + kv_size }
+			}
+			simd_softmax_in_place(mut scores, n_pos)
+			out_ptr := unsafe { rp + q_start }
+			mut v_ptr := unsafe { vp + kv_head }
+			for time in 0 .. n_pos {
+				w := scores[time]
+				wv := simd.splat_f32x8(w)
+				mut j := 0
+				for ; j + 8 <= head_size; j += 8 {
+					unsafe {
+						store_f32x8_ptr(out_ptr + j, load_f32x8_ptr(out_ptr + j) +
+							load_f32x8_ptr(v_ptr + j) * wv)
+					}
+				}
+				for ; j < head_size; j++ {
+					unsafe {
+						out_ptr[j] += w * v_ptr[j]
+					}
+				}
+				v_ptr = unsafe { v_ptr + kv_size }
+			}
+		}
+		return
+	}
+
+	unsafe {
+		C.memset(rp, 0, uint(c.q_size) * sizeof(f32))
+	}
 	inverse_cap := if attention_cap > 0 { f32(1) / attention_cap } else { f32(0) }
 	for head in 0 .. c.heads {
-		q_start := head * c.head_size
-		q_head := unsafe { query[q_start..q_start + c.head_size] }
-		kv_head := head / group_size * c.head_size
-		for time in 0 .. position + 1 {
+		q_start := head * head_size
+		q_ptr := unsafe { qp + q_start }
+		kv_head := (head / group_size) * head_size
+		for time in 0 .. n_pos {
 			row := if mask.rows.len > 0 { mask.rows[time] } else { time }
 			if mask.cells.len > 0 && mask.cells[row].position < mask.first_position {
 				scores[time] = f32(math.inf(-1))
 				continue
 			}
-			offset := row * c.kv_size + kv_head
-			k_head := unsafe { keys[offset..offset + c.head_size] }
-			score := float32.dot_unitary(q_head, k_head) * scale
+			offset := row * kv_size + kv_head
+			score := simd_dot_f32(q_ptr, unsafe { kp + offset }, head_size) * scale
 			scores[time] = if attention_cap > 0 {
 				attention_cap * f32(math.tanh(score * inverse_cap))
 			} else {
@@ -936,16 +1044,27 @@ fn attention(query []f32, keys []f32, values []f32, c Config, position int, mask
 				scores[time] -= c.alibi_slopes[head] * f32(math.abs(mask.query_position - key_position))
 			}
 		}
-		softmax(mut scores)
-		mut out_head := unsafe { result[q_start..q_start + c.head_size] }
-		for time, weight in scores {
+		simd_softmax_in_place(mut scores, n_pos)
+		out_ptr := unsafe { rp + q_start }
+		for time in 0 .. n_pos {
+			w := scores[time]
 			row := if mask.rows.len > 0 { mask.rows[time] } else { time }
-			offset := row * c.kv_size + kv_head
-			v_head := unsafe { values[offset..offset + c.head_size] }
-			float32.axpy_unitary(weight, v_head, mut out_head)
+			v_ptr := unsafe { vp + row * kv_size + kv_head }
+			wv := simd.splat_f32x8(w)
+			mut j := 0
+			for ; j + 8 <= head_size; j += 8 {
+				unsafe {
+					store_f32x8_ptr(out_ptr + j, load_f32x8_ptr(out_ptr + j) +
+						load_f32x8_ptr(v_ptr + j) * wv)
+				}
+			}
+			for ; j < head_size; j++ {
+				unsafe {
+					out_ptr[j] += w * v_ptr[j]
+				}
+			}
 		}
 	}
-	return result
 }
 
 fn (layer &AttentionWeights) project(normed []f32, c Config, position int, context int, cache_offset int, window int, cosine []f32, sine []f32, mut cache KvCache, mut backend Projector) ![]f32 {
@@ -960,22 +1079,133 @@ fn (layer &AttentionWeights) project(normed []f32, c Config, position int, conte
 	return layer.project_cached(q, gate, c, position, position + 1, layer_start, window, cache, mut backend)
 }
 
+fn (layer &AttentionWeights) project_handle_into(normed []f32, c Config, position int, context int, cache_offset int, window int, cosine []f32, sine []f32, mut cache KvCache, mut backend ProjectorHandle, mut out []f32) ! {
+	stride, row := if isnil(cache.shared) {
+		context, position
+	} else {
+		cache.shared.capacity, cache.shared_rows[position]
+	}
+	layer_start := cache_offset * stride
+	q_len := if c.delta.interval > 0 { 2 * c.q_size } else { c.q_size }
+	ensure_f32_buf(mut backend.scratch.q, q_len)
+	ensure_f32_buf(mut backend.scratch.k, c.kv_size)
+	ensure_f32_buf(mut backend.scratch.v, c.kv_size)
+	mut q := unsafe { backend.scratch.q }
+	mut k := unsafe { backend.scratch.k }
+	mut v := unsafe { backend.scratch.v }
+	layer.project_qkv_into(normed, c, mut backend, mut q, mut k, mut v)!
+	mut gate := []f32{}
+	if c.delta.interval > 0 {
+		gate = []f32{len: c.q_size}
+		for head in 0 .. c.heads {
+			start := head * c.head_size
+			for j in 0 .. c.head_size {
+				q[start + j] = q[2 * start + j]
+				gate[start + j] = q[2 * start + c.head_size + j]
+			}
+		}
+		q = unsafe { q[..c.q_size] }
+	}
+	if c.qkv_clamp > 0 {
+		clamp_projection(mut q, c.qkv_clamp)
+		clamp_projection(mut k, c.qkv_clamp)
+		clamp_projection(mut v, c.qkv_clamp)
+	}
+	if layer.q_norm.len > 0 && !c.qk_norm_after_rope {
+		round_variance := c.gemma.query_scale > 0 || c.qwen3vl.rope_axes.len > 0
+		rms_norm_heads(mut q, layer.q_norm, c.epsilon, round_variance: round_variance)
+		rms_norm_heads(mut k, layer.k_norm, c.epsilon, round_variance: round_variance)
+	}
+	rotate(mut q, c.head_size, c.rope_layout, cosine, sine)
+	rotate(mut k, c.head_size, c.rope_layout, cosine, sine)
+	if c.qk_norm_after_rope {
+		rms_norm_heads(mut q, layer.q_norm, c.epsilon, round_variance: true)
+		rms_norm_heads(mut k, layer.k_norm, c.epsilon, round_variance: true)
+	}
+	if c.gemma.query_scale > 0 {
+		float32.scal_unitary(c.gemma.query_scale, mut q)
+	} else if c.phi3 || c.prescale_query {
+		float32.scal_unitary(f32(1) / math.sqrtf(f32(c.head_size)), mut q)
+	}
+	cache.write_kv(layer_start + row * c.kv_size, k, v)
+
+	if isnil(cache.shared) && cache.cells.len == 0 && !isnil(layer.wo) {
+		if plan := backend.plan {
+			if layer.wo.name in plan.attention.buffers {
+				mut attended := backend.device_attention(layer.wo.name, q, c, position, layer_start,
+					window, cache, &plan.attention)!
+				for i, value in gate {
+					attended[i] *= sigmoid(value)
+				}
+				if layer.sub_norm.len > 0 {
+					attended = rms_norm(attended, layer.sub_norm, c.epsilon, round_variance: true)
+				}
+				backend.project_into(layer.wo, attended, mut out)!
+				add_bias(mut out, layer.o_bias)
+				return
+			}
+		}
+	}
+
+	ensure_f32_buf(mut backend.scratch.attended, c.q_size)
+	ensure_f32_cap(mut backend.scratch.scores, position + 1)
+	mut attended := unsafe { backend.scratch.attended }
+	mut scores := unsafe { backend.scratch.scores }
+	if isnil(cache.shared) {
+		attend_dense_cache_into(q, c, position, position + 1, layer_start, window, cache, mut attended,
+			mut scores)
+	} else {
+		end := layer_start + cache.shared.capacity * c.kv_size
+		attention_into(q, unsafe { cache.shared.keys[layer_start..end] },
+			unsafe { cache.shared.values[layer_start..end] }, c, position, AttentionMask{
+				cells:          if window > 0 || c.alibi_slopes.len > 0 {
+					cache.shared.cells
+				} else {
+					[]CacheCell{}
+				}
+				rows:           cache.shared_rows
+				query_position: cache.logical_position(position)
+				first_position: if window > 0 {
+					cache.logical_position(position) + 1 - window
+				} else {
+					0
+				}
+			}, mut attended, mut scores)
+	}
+	for i, value in gate {
+		attended[i] *= sigmoid(value)
+	}
+	if layer.sub_norm.len > 0 {
+		ensure_f32_buf(mut backend.scratch.q, c.q_size)
+		mut sub_normed := unsafe { backend.scratch.q }
+		rms_norm_into(attended, layer.sub_norm, c.epsilon, RmsNormOptions{
+			round_variance: true
+		}, mut sub_normed)
+		backend.project_into(layer.wo, sub_normed, mut out)!
+	} else {
+		backend.project_into(layer.wo, attended, mut out)!
+	}
+	add_bias(mut out, layer.o_bias)
+}
+
 fn (layer &AttentionWeights) cache_query(normed []f32, c Config, token_start int, cosine []f32, sine []f32, mut cache KvCache, mut backend Projector) !([]f32, []f32) {
 	q, k, v, gate := layer.positioned_qkv(normed, c, cosine, sine, mut backend)!
 	cache.write_kv(token_start, k, v)
 	return q, gate
 }
 
+@[direct_array_access]
 fn (mut cache KvCache) write_kv(token_start int, k []f32, v []f32) {
+	bytes := uint(k.len) * sizeof(f32)
 	if isnil(cache.shared) {
-		for j in 0 .. k.len {
-			cache.keys[token_start + j] = k[j]
-			cache.values[token_start + j] = v[j]
+		unsafe {
+			C.memcpy(&f32(cache.keys.data) + token_start, k.data, bytes)
+			C.memcpy(&f32(cache.values.data) + token_start, v.data, bytes)
 		}
 	} else {
-		for j in 0 .. k.len {
-			cache.shared.keys[token_start + j] = k[j]
-			cache.shared.values[token_start + j] = v[j]
+		unsafe {
+			C.memcpy(&f32(cache.shared.keys.data) + token_start, k.data, bytes)
+			C.memcpy(&f32(cache.shared.values.data) + token_start, v.data, bytes)
 		}
 	}
 }
@@ -1075,6 +1305,14 @@ fn (layer &AttentionWeights) finish_attention(mut attended []f32, gate []f32, c 
 }
 
 fn attend_dense_cache(query []f32, c Config, position int, end_position int, layer_start int, window int, cache &KvCache) []f32 {
+	mut result := []f32{len: c.q_size}
+	mut scores := []f32{len: end_position}
+	attend_dense_cache_into(query, c, position, end_position, layer_start, window, cache, mut result,
+		mut scores)
+	return result
+}
+
+fn attend_dense_cache_into(query []f32, c Config, position int, end_position int, layer_start int, window int, cache &KvCache, mut result []f32, mut scores []f32) {
 	end := layer_start + end_position * c.kv_size
 	mut first := 0
 	mut first_position := 0
@@ -1091,12 +1329,12 @@ fn attend_dense_cache(query []f32, c Config, position int, end_position int, lay
 		cells = cache.cells[..end_position]
 	}
 	start := layer_start + first * c.kv_size
-	return attention(query, unsafe { cache.keys[start..end] }, unsafe { cache.values[start..end] },
-		c, end_position - first - 1,
-		cells:          cells
-		first_position: first_position
-		query_position: cache.logical_position(position)
-	)
+	attention_into(query, unsafe { cache.keys[start..end] }, unsafe { cache.values[start..end] },
+		c, end_position - first - 1, AttentionMask{
+			cells:          cells
+			first_position: first_position
+			query_position: cache.logical_position(position)
+		}, mut result, mut scores)
 }
 
 @[params]
@@ -1106,8 +1344,8 @@ struct DecoderInput {
 }
 
 fn (m &Model) forward(id int, position int, context int, need_logits bool, mut cache KvCache, mut backend ProjectorHandle, input DecoderInput) ![]f32 {
-	embedding := m.forward_embedding(id, position, context, need_logits, mut cache, mut backend,
-		input)!
+	embedding := m.forward_embedding_scratch(id, position, context, need_logits, mut cache,
+		mut backend, input)!
 	if !need_logits {
 		return []f32{}
 	}
@@ -1115,7 +1353,8 @@ fn (m &Model) forward(id int, position int, context int, need_logits bool, mut c
 }
 
 fn (m &Model) project_logits(embedding []f32, mut backend ProjectorHandle) ![]f32 {
-	mut logits := backend.project(m.classifier, embedding)!
+	mut logits := []f32{len: m.classifier.rows}
+	backend.project_into(m.classifier, embedding, mut logits)!
 	add_bias(mut logits, m.classifier_bias)
 	softcap := m.config.gemma.logit_softcap
 	if softcap > 0 {
@@ -1127,14 +1366,19 @@ fn (m &Model) project_logits(embedding []f32, mut backend ProjectorHandle) ![]f3
 	return logits
 }
 
-fn rope_angles(frequencies []f64, position int) ([]f32, []f32) {
-	mut cosine := []f32{len: frequencies.len}
-	mut sine := []f32{len: frequencies.len}
+fn rope_angles_into(frequencies []f64, position int, mut cosine []f32, mut sine []f32) {
+	pos := f64(position)
 	for i, frequency in frequencies {
-		angle := frequency * position
+		angle := frequency * pos
 		cosine[i] = f32(math.cos(angle))
 		sine[i] = f32(math.sin(angle))
 	}
+}
+
+fn rope_angles(frequencies []f64, position int) ([]f32, []f32) {
+	mut cosine := []f32{len: frequencies.len}
+	mut sine := []f32{len: frequencies.len}
+	rope_angles_into(frequencies, position, mut cosine, mut sine)
 	return cosine, sine
 }
 
@@ -1164,11 +1408,19 @@ fn ggml_rope_angles(width int, base f32, factor f32, position int, options RopeA
 	return cosine, sine
 }
 
-fn (m &Model) forward_embedding(id int, position int, context int, need_output bool, mut cache KvCache, mut backend ProjectorHandle, input DecoderInput) ![]f32 {
+fn (m &Model) forward_embedding_scratch(id int, position int, context int, need_output bool, mut cache KvCache, mut backend ProjectorHandle, input DecoderInput) ![]f32 {
 	c := m.config
-	mut x := backend.embedding(m.embedding, id)!
+	ensure_f32_buf(mut backend.scratch.x, c.dim)
+	mut x := unsafe { backend.scratch.x }
+	backend.embedding_into(m.embedding, id, mut x)!
 	if m.embedding_norm.len > 0 {
-		x = normalize(x, m.embedding_norm, m.embedding_norm_bias, c.epsilon)
+		ensure_f32_buf(mut backend.scratch.normed, c.dim)
+		mut normed := unsafe { backend.scratch.normed }
+		normalize_into(x, m.embedding_norm, m.embedding_norm_bias, c.epsilon, RmsNormOptions{},
+			mut normed)
+		unsafe {
+			C.memcpy(x.data, normed.data, uint(c.dim) * sizeof(f32))
+		}
 	}
 	if c.gemma.embedding_scale > 0 {
 		float32.scal_unitary(c.gemma.embedding_scale, mut x)
@@ -1177,10 +1429,19 @@ fn (m &Model) forward_embedding(id int, position int, context int, need_output b
 		return m.forward_gemma4(mut x, id, position, context, need_output, mut cache, mut backend)
 	}
 	if !isnil(m.position_embedding) {
-		float32.axpy_unitary(1, m.position_embedding.row(cache.logical_position(position)), mut x)
+		ensure_f32_buf(mut backend.scratch.normed, c.dim)
+		mut pos_row := unsafe { backend.scratch.normed }
+		m.position_embedding.row_into(cache.logical_position(position), mut pos_row)
+		simd_add_in_place(mut x, pos_row)
 	}
-	return m.forward_hidden(mut x, position, context, need_output, mut cache, mut backend,
+	return m.forward_hidden_scratch(mut x, position, context, need_output, mut cache, mut backend,
 		input)
+}
+
+fn (m &Model) forward_embedding(id int, position int, context int, need_output bool, mut cache KvCache, mut backend ProjectorHandle, input DecoderInput) ![]f32 {
+	out := m.forward_embedding_scratch(id, position, context, need_output, mut cache, mut backend,
+		input)!
+	return if need_output { out.clone() } else { out }
 }
 
 fn (m &Model) decoder_angles(position int, context int, rope ?MropePosition) ([]f32, []f32) {
@@ -1200,12 +1461,26 @@ fn (m &Model) decoder_angles(position int, context int, rope ?MropePosition) ([]
 }
 
 fn (m &Model) forward_hidden(mut x []f32, position int, context int, need_output bool, mut cache KvCache, mut backend ProjectorHandle, input DecoderInput) ![]f32 {
+	out := m.forward_hidden_scratch(mut x, position, context, need_output, mut cache, mut backend,
+		input)!
+	return if need_output { out.clone() } else { out }
+}
+
+fn (m &Model) forward_hidden_scratch(mut x []f32, position int, context int, need_output bool, mut cache KvCache, mut backend ProjectorHandle, input DecoderInput) ![]f32 {
 	c := m.config
 	norm_options := RmsNormOptions{
 		round_variance: c.gemma.embedding_scale > 0 || c.qwen3vl.rope_axes.len > 0 || c.phi3 || c.bitnet
 	}
 	logical_position := cache.logical_position(position)
-	cosine, sine := m.decoder_angles(logical_position, context, input.rope)
+	cosine, sine := if !c.phi3 && c.gemma.embedding_scale == 0 && !c.bitnet
+		&& c.qwen3vl.rope_axes.len == 0 {
+		ensure_f32_buf(mut backend.scratch.cosine, m.rope_freq.len)
+		ensure_f32_buf(mut backend.scratch.sine, m.rope_freq.len)
+		rope_angles_into(m.rope_freq, logical_position, mut backend.scratch.cosine, mut backend.scratch.sine)
+		backend.scratch.cosine, backend.scratch.sine
+	} else {
+		m.decoder_angles(logical_position, context, input.rope)
+	}
 	local_cosine, local_sine := if c.gemma.sliding_window > 0 {
 		ggml_rope_angles(c.rope_width, c.gemma.local_rope_base, c.gemma.local_rope_factor,
 			logical_position)
@@ -1213,72 +1488,102 @@ fn (m &Model) forward_hidden(mut x []f32, position int, context int, need_output
 		[]f32{}, []f32{}
 	}
 
+	ensure_f32_buf(mut backend.scratch.normed, c.dim)
+	ensure_f32_buf(mut backend.scratch.attn_out, c.dim)
+	ensure_f32_buf(mut backend.scratch.ffn_out, c.dim)
+
+	empty_f32 := []f32{}
 	mut cache_offset := 0
 	mut rollback_offset := cache.rollback.slot * cache.rollback.stride
 	for index, layer in m.layers {
-		normed := normalize(x, layer.attn_norm, layer.attn_norm_bias, c.epsilon, norm_options)
-		projected := if c.delta.recurrent(index) {
+		mut normed := unsafe { backend.scratch.normed }
+		normalize_into(x, layer.attn_norm, layer.attn_norm_bias, c.epsilon, norm_options, mut normed)
+		mut projected := unsafe { backend.scratch.attn_out }
+		if c.delta.recurrent(index) {
 			mut replay := []f32{}
 			if cache.rollback.slots > 0 && cache.rollback.slot >= 0 {
 				end := rollback_offset + c.delta.rollback_width()
 				replay = unsafe { cache.rollback.steps[rollback_offset..end] }
 				rollback_offset = end
 			}
-			layer.delta.project(normed, c.delta, c.epsilon, mut cache.recurrent[index], mut backend,
-				mut replay)!
+			res := layer.delta.project(normed, c.delta, c.epsilon, mut cache.recurrent[index],
+				mut backend, mut replay)!
+			unsafe {
+				C.memcpy(projected.data, res.data, uint(c.dim) * sizeof(f32))
+			}
 		} else if c.short_conv.recurrent(index) {
-			layer.short_conv.project(normed, c.short_conv.kernel, mut cache.recurrent[index], mut backend)!
+			res := layer.short_conv.project(normed, c.short_conv.kernel, mut cache.recurrent[index],
+				mut backend)!
+			unsafe {
+				C.memcpy(projected.data, res.data, uint(c.dim) * sizeof(f32))
+			}
 		} else {
 			layer_cosine, layer_sine := if !c.layer_uses_rope(index) {
-				[]f32{}, []f32{}
+				empty_f32, empty_f32
 			} else if layer.window > 0 {
 				local_cosine, local_sine
 			} else {
 				cosine, sine
 			}
-			value := layer.attention.project(normed, c, position, context, cache_offset, layer.window,
-				layer_cosine, layer_sine, mut cache, mut backend)!
+			layer.attention.project_handle_into(normed, c, position, context, cache_offset,
+				layer.window, layer_cosine, layer_sine, mut cache, mut backend, mut projected)!
 			cache_offset += c.kv_size
-			value
 		}
-		layer.finish(mut x, projected, c, index, norm_options, [], normed, mut backend)!
+		layer.finish_scratch(mut x, projected, c, index, norm_options, empty_f32, normed, mut backend)!
 		if index < c.qwen3vl.deepstack_layers && input.deepstack.len > 0 {
 			start := index * c.dim
-			float32.axpy_unitary(1.0, input.deepstack[start..start + c.dim], mut x)
+			simd_add_in_place(mut x, input.deepstack[start..start + c.dim])
 		}
 	}
 
 	if !need_output {
 		return []f32{}
 	}
-	return normalize(x, m.norm, m.norm_bias, c.epsilon, norm_options)
+	mut final_normed := unsafe { backend.scratch.normed }
+	normalize_into(x, m.norm, m.norm_bias, c.epsilon, norm_options, mut final_normed)
+	return final_normed
 }
 
 fn (c Config) layer_uses_rope(index int) bool {
 	return c.rope_skip_interval == 0 || (index + 1) % c.rope_skip_interval != 0
 }
 
-fn (layer &Layer) finish(mut x []f32, projected []f32, c Config, index int, norm_options RmsNormOptions, per_layer_input []f32, attention_input []f32, mut backend ProjectorHandle) ! {
+fn (layer &Layer) finish_scratch(mut x []f32, projected []f32, c Config, index int, norm_options RmsNormOptions, per_layer_input []f32, attention_input []f32, mut backend ProjectorHandle) ! {
 	attention_output := if layer.post_attn_norm.len > 0 {
 		rms_norm(projected, layer.post_attn_norm, c.epsilon, norm_options)
 	} else {
 		projected
 	}
 	if c.parallel_ffn == .none {
-		float32.axpy_unitary(1.0, attention_output, mut x)
+		simd_add_in_place(mut x, attention_output)
 	}
 	ffn_input := if c.parallel_ffn == .attention_input {
 		attention_input
 	} else {
-		normalize(x, layer.ffn_norm, layer.ffn_norm_bias, c.epsilon, norm_options)
+		mut normed := unsafe { backend.scratch.normed }
+		normalize_into(x, layer.ffn_norm, layer.ffn_norm_bias, c.epsilon, norm_options, mut normed)
+		normed
 	}
 	ffn := layer.ffn
-	down := match ffn {
-		DenseFfn { ffn.project(ffn_input, mut backend)! }
-		GeluFfn { ffn.project(ffn_input, mut backend)! }
-		MoeFfn { ffn.project(ffn_input, c, mut backend)! }
-		Gemma4Moe { ffn.project(ffn_input, x, c, mut backend)! }
-		UngatedFfn { ffn.project(ffn_input, mut backend)! }
+	mut down := unsafe { backend.scratch.ffn_out }
+	match ffn {
+		DenseFfn { ffn.project_into(ffn_input, mut backend, mut down)! }
+		GeluFfn {
+			res := ffn.project(ffn_input, mut backend)!
+			unsafe { C.memcpy(down.data, res.data, uint(c.dim) * sizeof(f32)) }
+		}
+		MoeFfn {
+			res := ffn.project(ffn_input, c, mut backend)!
+			unsafe { C.memcpy(down.data, res.data, uint(c.dim) * sizeof(f32)) }
+		}
+		Gemma4Moe {
+			res := ffn.project(ffn_input, x, c, mut backend)!
+			unsafe { C.memcpy(down.data, res.data, uint(c.dim) * sizeof(f32)) }
+		}
+		UngatedFfn {
+			res := ffn.project(ffn_input, mut backend)!
+			unsafe { C.memcpy(down.data, res.data, uint(c.dim) * sizeof(f32)) }
+		}
 	}
 	ffn_output := if layer.post_ffn_norm.len > 0 {
 		rms_norm(down, layer.post_ffn_norm, c.epsilon, norm_options)
@@ -1286,7 +1591,7 @@ fn (layer &Layer) finish(mut x []f32, projected []f32, c Config, index int, norm
 		down
 	}
 	if c.parallel_ffn == .none {
-		float32.axpy_unitary(1.0, ffn_output, mut x)
+		simd_add_in_place(mut x, ffn_output)
 	} else {
 		for i, value in attention_output {
 			x[i] += value + ffn_output[i]
@@ -1301,4 +1606,11 @@ fn (layer &Layer) finish(mut x []f32, projected []f32, c Config, index int, norm
 	if !isnil(backend.control_vector) {
 		backend.control_vector.apply(index, mut x)
 	}
+}
+
+fn (layer &Layer) finish(mut x []f32, projected []f32, c Config, index int, norm_options RmsNormOptions, per_layer_input []f32, attention_input []f32, mut backend ProjectorHandle) ! {
+	ensure_f32_buf(mut backend.scratch.normed, c.dim)
+	ensure_f32_buf(mut backend.scratch.ffn_out, c.dim)
+	layer.finish_scratch(mut x, projected, c, index, norm_options, per_layer_input, attention_input,
+		mut backend)!
 }

@@ -36,6 +36,30 @@ caveats before quoting anything.
 On the tiny model llama.cpp generates about 1.7× faster; llama-v
 starts and loads about 11× faster.
 
+### CPU SIMD + zero-allocation forward-pass update (2026-12-28)
+
+Measured on the same AMD Ryzen 9 5900X host with the same protocol
+(`stories260K.gguf`, prompt `Once upon a time`, greedy `--temp 0`,
+`-n 512` vs `-n 1`, 7 interleaved repetitions, direct process timing
+inside a single cgroup scope so `systemd-run` spawn latency is not
+counted in `n=1`). Both binaries were built with
+`v -no-parallel -cc gcc -prod -no-prod-options -cflags -O3 -cflags -march=native -cflags -fno-lto`
+using V 0.5.3 (`65b0966`) and verified to emit byte-identical 512-token
+output (1222 characters).
+
+| Engine | Load + prompt (n=1 median) | n=512 median | Generation (derived) |
+| --- | --- | --- | --- |
+| llama-v `main` (`2fc39de`) | 0.00725 s | 0.19957 s | 2657 tok/s |
+| llama-v (CPU SIMD + zero-alloc) | 0.00606 s | 0.04790 s | 12215 tok/s |
+
+That is a 4.6x generation speedup over `main` (`2fc39de`) on the same
+machine and places llama-v roughly 1.9x ahead of the pinned llama.cpp
+stories260K baseline (`6370 tok/s`) while keeping load + prompt around
+0.006 s (under the 0.020 s `systemd-run`-wrapped v0.1.0 baseline).
+Because llama.cpp was not re-interleaved in this second pass, treat the
+direct `main` vs optimized comparison (4.6x) as the strict apples-to-apples
+measurement on current workstation load.
+
 ## Results: Llama-3.2-1B-Instruct Q4_0 — not quotable yet
 
 The 1B model (GGUF, 773 MB) was measured with the same protocol,
