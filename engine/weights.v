@@ -202,7 +202,7 @@ fn (w &WeightMatrix) apply_scales(mut output []f32) {
 	}
 }
 
-@[inline; noalloc]
+@[inline]
 fn half_to_float(bits u16) f32 {
 	sign := u32(bits & 0x8000) << 16
 	exp := u32(bits >> 10) & 31

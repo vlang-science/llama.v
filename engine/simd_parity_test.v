@@ -2,6 +2,7 @@ module engine
 
 import encoding.binary
 import math
+import os
 import simd
 
 fn test_simd_rms_norm_and_heads_match_scalar_across_tail_lengths() {
@@ -170,7 +171,7 @@ fn test_simd_f32_matvec_4row_matches_scalar_across_shapes() ! {
 			weights := []f32{len: rows * cols, init: f32((index * 13) % 29 - 14) * 0.125}
 			input := []f32{len: cols, init: f32((index * 7) % 19 - 9) * 0.25}
 			mut actual := []f32{len: rows}
-			project_f32_into(weights, rows, cols, input, mut actual)!
+			project_f32_into_pool(weights, rows, cols, input, mut actual, unsafe { nil }, 0)!
 			for r in 0 .. rows {
 				mut expected := f32(0)
 				for c in 0 .. cols {
@@ -229,4 +230,93 @@ fn test_pure_greedy_sampler_fast_path_and_candidates() ! {
 	if _ := sampler.sample([f32(1.0), f32(math.inf(1))]) {
 		assert false, '+Inf greedy logits should fail'
 	}
+}
+
+fn test_q8_activation_simd_dots_match_scalar_and_f32_tolerance() ! {
+	rows := 13
+	blocks := 4
+	cols := blocks * quant_block_size
+	input := []f32{len: cols, init: f32((index * 19) % 41 - 20) * 0.125}
+	act := quantize_row_q8_0(input)!
+	assert act.quants.len == cols
+	assert act.quants_i32.len == cols
+	assert act.scales.len == blocks
+	ref_q8 := quantize_q8_0_activations(input) or { panic('expected Q8_0 activations') }
+	assert act.quants == ref_q8.quants
+	assert act.scales == ref_q8.scales
+
+	for kind in [WeightKind.q4_0, .q8_0] {
+		stride := kind.block_bytes()
+		mut packed := []u8{len: rows * blocks * stride}
+		for b in 0 .. rows * blocks {
+			base := b * stride
+			scale_bits := float_to_half(f32((b % 7) + 1) * 0.0625)
+			packed[base] = u8(scale_bits)
+			packed[base + 1] = u8(scale_bits >> 8)
+			for j in 2 .. stride {
+				packed[base + j] = u8((b * 23 + j * 11) & 255)
+			}
+		}
+		weight := matrix_from_weights(packed, kind, rows, cols)
+		mut scalar_q8 := []f32{len: rows}
+		project_with_q8_0_range(weight, ref_q8, unsafe { &f32(scalar_q8.data) }, 0, rows)
+		mut simd_q8 := []f32{len: rows}
+		project_q8_row_into(weight, &act, mut simd_q8, unsafe { nil }, 1)!
+		mut f32_out := []f32{len: rows}
+		project_quantized_range(packed, kind, input, unsafe { &f32(f32_out.data) }, 0, rows)
+		for r in 0 .. rows {
+			// Integer SIMD dot must match scalar integer dot exactly.
+			assert simd_q8[r] == scalar_q8[r], '${kind} row ${r}: simd ${simd_q8[r]} != scalar ${scalar_q8[r]}'
+			// Quantized activation dot must stay within Q8_0 quantization tolerance of F32.
+			tol := math.max(f32(0.05), math.abs(f32_out[r]) * 0.03)
+			assert math.abs(simd_q8[r] - f32_out[r]) <= tol, '${kind} row ${r}: q8 ${simd_q8[r]} vs f32 ${f32_out[r]}'
+		}
+	}
+}
+
+fn test_persistent_projection_pool_matches_serial() ! {
+	mut pool := new_projection_pool(4)
+	defer { pool.close() }
+	for rows in [17, 128, 257] {
+		cols := 256
+		weights := []f32{len: rows * cols, init: f32((index * 7) % 17 - 8) * 0.125}
+		input := []f32{len: cols, init: f32((index * 11) % 13 - 6) * 0.25}
+		mut serial := []f32{len: rows}
+		project_f32_range(weights, cols, input, unsafe { &f32(serial.data) }, 0, rows)
+		mut pooled := []f32{len: rows}
+		project_f32_into_pool(weights, rows, cols, input, mut pooled, pool, 4)!
+		assert pooled == serial
+	}
+}
+
+fn test_context_truncate_prefix_matches_fresh_decode() ! {
+	path := os.join_path(@VMODROOT, 'models', 'stories260K.gguf')
+	mut model := open_model(path)!
+	defer { model.close() or { panic(err) } }
+	assert model.param_count() > 0
+	assert model.file_size_bytes() > 0
+	assert model.file_type_name() == 'F32'
+	assert !model.has_recurrent_layers()
+
+	p1 := model.tokenize('Once upon a time, there was a little girl', 64)!
+	p2 := model.tokenize('Once upon a time, there was a brave boy', 64)!
+	mut common := 0
+	for common < p1.len && common < p2.len && p1[common] == p2[common] {
+		common++
+	}
+	assert common >= 4
+
+	mut reused := model.new_context(64)!
+	defer { reused.close() }
+	reused.decode(p1)!
+	assert reused.position() == p1.len
+	reused.truncate_prefix(common)!
+	assert reused.position() == common
+	reused_logits := reused.decode(p2[common..])!
+
+	mut fresh := model.new_context(64)!
+	defer { fresh.close() }
+	fresh_logits := fresh.decode(p2)!
+	assert reused_logits == fresh_logits
+	assert model.detokenize(p2).trim_space() == 'Once upon a time, there was a brave boy'
 }

@@ -100,7 +100,7 @@ jobs:
 
       - name: Verify formatting
         if: matrix.target == 'linux-x86_64-cpu'
-        run: v fmt -verify *.v engine/*.v
+        run: v fmt -verify *.v engine/*.v server/*.v
 
       - name: Run CPU tests
         if: matrix.backend == 'cpu'

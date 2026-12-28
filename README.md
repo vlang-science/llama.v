@@ -73,6 +73,47 @@ The `--json-schema` and `--json-schema-file` options convert a JSON Schema to GB
 
 For Qwen3-family models, `--thinking` formats a plain question as a thinking turn. `--until-answer` enables thinking, reserves room for the answer, and defaults to automatic generation. [Qwen3.5 example](models/README.md#download-and-run)
 
+## 1:1 `llama.cpp` Drop-In Replacement
+
+`llama-v` dispatches automatically by `argv[0]` basename or explicit subcommand (`cli`, `server`, `bench`, `embedding`, `tokenize`), allowing tools such as OpenWebUI, LangChain, Continue, Aider, Cline, OpenCode, and `llama-bench` scripts to swap `llama-v` in place of `llama.cpp` with zero external dependencies.
+
+Create the standard drop-in symlinks in one step:
+
+```sh
+make compat-bins
+# Creates: llama-cli, llama-server, llama-bench, llama-embedding, llama-tokenize -> llama-v
+```
+
+### `llama-server` (OpenAI + Native `llama.cpp` HTTP/SSE + Prefix KV Cache)
+
+```sh
+./llama-server -m models/stories260K.gguf --host 127.0.0.1 --port 8080 \
+  --alias stories-260k -c 512 -np 2 --api-key sk-local-dev --metrics --slots
+```
+
+Supported endpoints:
+
+- OpenAI-compatible: `POST /v1/chat/completions` (JSON + SSE `stream: true` + `response_format` JSON Schema to GBNF), `POST /v1/completions` (JSON + SSE), `POST /v1/embeddings` (single string or batch array), `GET /v1/models`
+- Native `llama.cpp`: `POST /completion` (JSON + SSE with `cache_prompt`, `stop`, `grammar`, `timings`), `POST /tokenize`, `POST /detokenize`, `GET /health`, `GET /props`, `GET /slots`, `GET /metrics` (Prometheus text format)
+- Shared Prefix KV Cache (`cache_prompt: true` by default): automatically detects the longest common prefix across sequential and multi-turn requests, truncates the slot KV cache in O(1), and evaluates only the new suffix tokens (reported in `timings.cache_n` and `llamacpp_kv_prefix_cache_tokens_saved_total`).
+- Security: `--api-key` is wrapped in `x.secret.Secret` (redacted in logs and never exposed by `/props`) and verified with `crypto.subtle.constant_time_compare`.
+
+```sh
+curl -s http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer sk-local-dev" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"stories-260k","messages":[{"role":"user","content":"Once upon a time"}],"max_tokens":16,"temperature":0}'
+```
+
+### `llama-cli`, `llama-bench`, `llama-embedding`, and `llama-tokenize`
+
+```sh
+./llama-cli -m models/stories260K.gguf -p 'Once upon a time' -n 32 -t 4 -ngl 0 --no-display-prompt
+./llama-bench -m models/stories260K.gguf -p 32,64 -n 64,128 -r 3 -t 1 -o md
+./llama-embedding -m models/stories260K.gguf -p 'Once upon a time' --pooling mean
+./llama-tokenize -m models/stories260K.gguf -p 'Once upon a time' --ids
+```
+
 ## Image prompts
 
 TinyGemma3, Qwen3-VL-2B and EmbeddingGemma 2 accept image prompts through `--mmproj` and `--image`. Repeat

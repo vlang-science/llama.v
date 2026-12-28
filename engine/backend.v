@@ -37,6 +37,7 @@ mut:
 	logits   []f32
 	cosine   []f32
 	sine     []f32
+	q8_row   Q8Row
 }
 
 @[inline]
@@ -58,6 +59,8 @@ struct ProjectorHandle {
 	round_q4_0 bool
 	round_q5_0 bool
 	plan       ?OffloadPlan
+	pool       &ProjectionPool = unsafe { nil }
+	threads    int
 mut:
 	q8_activation_mode Q8ActivationMode
 	loras              []LoraSelection
@@ -72,8 +75,9 @@ fn (mut model Model) new_projector_handle(options ContextOptions, cache_bytes u6
 	loras := model.resolve_loras(options.loras)!
 	model.validate_control_vector(options.control_vector)!
 	mut plan := ?OffloadPlan(none)
+	pool := model.ensure_projection_pool()
 	projector := if isnil(model.offload) {
-		new_projector(model.options.backend)!
+		new_projector_with_pool(model.options.backend, pool, model.options.threads)!
 	} else {
 		device, placement := model.offload.acquire_context(positions)!
 		plan = placement
@@ -82,6 +86,8 @@ fn (mut model Model) new_projector_handle(options ContextOptions, cache_bytes u6
 	}
 	return &ProjectorHandle{
 		plan:               plan
+		pool:               pool
+		threads:            model.options.threads
 		expert_cache:       ExpertCache{ dynamic: model.options.dynamic_experts }
 		q8_activation_mode: if model.config.gemma.embedding_scale > 0 {
 			.opencl_integer
@@ -197,15 +203,28 @@ fn (mut handle ProjectorHandle) project_into(weight &WeightMatrix, input []f32, 
 	if handle.plan == none && handle.loras.len == 0 && handle.projector is CpuProjector {
 		weight.check_input(input)!
 		if !weight.kind.is_quantized() {
-			project_f32_into(weight.dense.data.data, weight.rows, weight.cols, input, mut output)!
+			project_f32_into_pool(weight.dense.data.data, weight.rows, weight.cols, input, mut output,
+				handle.pool, handle.threads)!
 			if weight.scales.len > 0 {
 				weight.apply_scales(mut output)
 			}
 			return
 		}
+		if (weight.kind == .q4_0 && handle.round_q4_0)
+			|| (weight.kind == .q8_0 && handle.q8_activation_mode != .unrounded) {
+			if quantize_row_q8_0_into(input, mut handle.scratch.q8_row) {
+				project_q8_row_into(weight, &handle.scratch.q8_row, mut output, handle.pool,
+					handle.threads)!
+				if weight.scales.len > 0 {
+					weight.apply_scales(mut output)
+				}
+				return
+			}
+		}
 		if (weight.kind == .q4_0 && !handle.round_q4_0)
 			|| (weight.kind == .q8_0 && handle.q8_activation_mode == .unrounded) {
-			project_quantized(weight.packed, weight.kind, input, mut output)!
+			project_quantized_with_pool(weight.packed, weight.kind, input, mut output, handle.pool,
+				handle.threads)!
 			if weight.scales.len > 0 {
 				weight.apply_scales(mut output)
 			}
@@ -213,7 +232,8 @@ fn (mut handle ProjectorHandle) project_into(weight &WeightMatrix, input []f32, 
 		}
 		if weight.kind in [.q4_k, .q5_k, .q6_k] {
 			activations := projection_activations(weight.kind, input)
-			project_quantized(weight.packed, weight.kind, activations, mut output)!
+			project_quantized_with_pool(weight.packed, weight.kind, activations, mut output,
+				handle.pool, handle.threads)!
 			if weight.scales.len > 0 {
 				weight.apply_scales(mut output)
 			}
@@ -285,8 +305,12 @@ pub fn parse_backend(value string) !Backend {
 }
 
 fn new_projector(backend Backend) !ProjectionDevice {
+	return new_projector_with_pool(backend, unsafe { nil }, 0)
+}
+
+fn new_projector_with_pool(backend Backend, pool &ProjectionPool, threads int) !ProjectionDevice {
 	match backend {
-		.cpu { return CpuProjector{} }
+		.cpu { return CpuProjector{ pool: pool, threads: threads } }
 		.vulkan { return new_vulkan_projector() }
 		.cuda { return new_cuda_projector() }
 		.opencl { return new_opencl_projector(false) }
@@ -313,7 +337,10 @@ fn new_projector(backend Backend) !ProjectionDevice {
 	}
 }
 
-struct CpuProjector {}
+struct CpuProjector {
+	pool    &ProjectionPool = unsafe { nil }
+	threads int
+}
 
 fn (backend &CpuProjector) device_memory() !DeviceMemory {
 	return DeviceMemory{}
@@ -328,11 +355,13 @@ fn (mut backend CpuProjector) project(weight &WeightMatrix, input []f32, options
 	}
 	if weight.kind.is_quantized() {
 		mut output := []f32{len: weight.rows}
-		project_quantized(weight.packed, weight.kind, input, mut output)!
+		project_quantized_with_pool(weight.packed, weight.kind, input, mut output, backend.pool,
+			backend.threads)!
 		return output
 	}
 	mut output := []f32{len: weight.rows}
-	project_f32_into(weight.dense.data.data, weight.rows, weight.cols, input, mut output)!
+	project_f32_into_pool(weight.dense.data.data, weight.rows, weight.cols, input, mut output,
+		backend.pool, backend.threads)!
 	return output
 }
 
