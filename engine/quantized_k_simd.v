@@ -117,6 +117,70 @@ fn qk_scale_min(dp &u8, offset int, group int) (i32, i32) {
 	}
 }
 
+@[inline]
+fn unpack_lo4_i32x8(p &u8) simd.I32x8 {
+	unsafe {
+		return simd.i32x8(i32(p[0] & 15), i32(p[1] & 15), i32(p[2] & 15), i32(p[3] & 15),
+			i32(p[4] & 15), i32(p[5] & 15), i32(p[6] & 15), i32(p[7] & 15))
+	}
+}
+
+@[inline]
+fn unpack_hi4_i32x8(p &u8) simd.I32x8 {
+	unsafe {
+		return simd.i32x8(i32(p[0] >> 4), i32(p[1] >> 4), i32(p[2] >> 4), i32(p[3] >> 4),
+			i32(p[4] >> 4), i32(p[5] >> 4), i32(p[6] >> 4), i32(p[7] >> 4))
+	}
+}
+
+@[inline]
+fn unpack_q5_lo_i32x8(p &u8, q &u8, g int) simd.I32x8 {
+	unsafe {
+		return simd.i32x8(
+			i32((p[0] & 15) | (((q[0] >> g) & 1) << 4)),
+			i32((p[1] & 15) | (((q[1] >> g) & 1) << 4)),
+			i32((p[2] & 15) | (((q[2] >> g) & 1) << 4)),
+			i32((p[3] & 15) | (((q[3] >> g) & 1) << 4)),
+			i32((p[4] & 15) | (((q[4] >> g) & 1) << 4)),
+			i32((p[5] & 15) | (((q[5] >> g) & 1) << 4)),
+			i32((p[6] & 15) | (((q[6] >> g) & 1) << 4)),
+			i32((p[7] & 15) | (((q[7] >> g) & 1) << 4)),
+		)
+	}
+}
+
+@[inline]
+fn unpack_q5_hi_i32x8(p &u8, q &u8, g int) simd.I32x8 {
+	unsafe {
+		return simd.i32x8(
+			i32((p[0] >> 4) | (((q[0] >> g) & 1) << 4)),
+			i32((p[1] >> 4) | (((q[1] >> g) & 1) << 4)),
+			i32((p[2] >> 4) | (((q[2] >> g) & 1) << 4)),
+			i32((p[3] >> 4) | (((q[3] >> g) & 1) << 4)),
+			i32((p[4] >> 4) | (((q[4] >> g) & 1) << 4)),
+			i32((p[5] >> 4) | (((q[5] >> g) & 1) << 4)),
+			i32((p[6] >> 4) | (((q[6] >> g) & 1) << 4)),
+			i32((p[7] >> 4) | (((q[7] >> g) & 1) << 4)),
+		)
+	}
+}
+
+@[inline]
+fn unpack_q6_i32x8(lp &u8, hp &u8, shift int, high_shift int) simd.I32x8 {
+	unsafe {
+		return simd.i32x8(
+			i32((int((lp[0] >> shift) & 15) | (int((hp[0] >> high_shift) & 3) << 4)) - 32),
+			i32((int((lp[1] >> shift) & 15) | (int((hp[1] >> high_shift) & 3) << 4)) - 32),
+			i32((int((lp[2] >> shift) & 15) | (int((hp[2] >> high_shift) & 3) << 4)) - 32),
+			i32((int((lp[3] >> shift) & 15) | (int((hp[3] >> high_shift) & 3) << 4)) - 32),
+			i32((int((lp[4] >> shift) & 15) | (int((hp[4] >> high_shift) & 3) << 4)) - 32),
+			i32((int((lp[5] >> shift) & 15) | (int((hp[5] >> high_shift) & 3) << 4)) - 32),
+			i32((int((lp[6] >> shift) & 15) | (int((hp[6] >> high_shift) & 3) << 4)) - 32),
+			i32((int((lp[7] >> shift) & 15) | (int((hp[7] >> high_shift) & 3) << 4)) - 32),
+		)
+	}
+}
+
 // dot_q4_k_q8_k computes one Q4_K row dot Q8_K activation vector directly in
 // integer SIMD using precomputed activation block sums.
 @[direct_array_access]
@@ -151,14 +215,8 @@ pub fn dot_q4_k_q8_k(weights []u8, offset int, blocks int, act &Q8KRow) f32 {
 			for j := 0; j < 32; j += 8 {
 				unsafe {
 					p := dp + qs_base + j
-					w0 := simd.i32x8(i32(p[0] & 15), i32(p[1] & 15), i32(p[2] & 15),
-						i32(p[3] & 15), i32(p[4] & 15), i32(p[5] & 15), i32(p[6] & 15),
-						i32(p[7] & 15))
-					w1 := simd.i32x8(i32(p[0] >> 4), i32(p[1] >> 4), i32(p[2] >> 4),
-						i32(p[3] >> 4), i32(p[4] >> 4), i32(p[5] >> 4), i32(p[6] >> 4),
-						i32(p[7] >> 4))
-					acc0 = acc0 + w0 * load_i32x8_ptr(xp + x0_base + j)
-					acc1 = acc1 + w1 * load_i32x8_ptr(xp + x1_base + j)
+					acc0 = acc0 + unpack_lo4_i32x8(p) * load_i32x8_ptr(xp + x0_base + j)
+					acc1 = acc1 + unpack_hi4_i32x8(p) * load_i32x8_ptr(xp + x1_base + j)
 				}
 			}
 			total_dot += sc0 * acc0.sum() + sc1 * acc1.sum()
@@ -205,28 +263,8 @@ pub fn dot_q5_k_q8_k(weights []u8, offset int, blocks int, act &Q8KRow) f32 {
 				unsafe {
 					p := dp + qs_base + j
 					q := dp + qh_base + j
-					w0 := simd.i32x8(
-						i32((p[0] & 15) | (((q[0] >> g0) & 1) << 4)),
-						i32((p[1] & 15) | (((q[1] >> g0) & 1) << 4)),
-						i32((p[2] & 15) | (((q[2] >> g0) & 1) << 4)),
-						i32((p[3] & 15) | (((q[3] >> g0) & 1) << 4)),
-						i32((p[4] & 15) | (((q[4] >> g0) & 1) << 4)),
-						i32((p[5] & 15) | (((q[5] >> g0) & 1) << 4)),
-						i32((p[6] & 15) | (((q[6] >> g0) & 1) << 4)),
-						i32((p[7] & 15) | (((q[7] >> g0) & 1) << 4)),
-					)
-					w1 := simd.i32x8(
-						i32((p[0] >> 4) | (((q[0] >> g1) & 1) << 4)),
-						i32((p[1] >> 4) | (((q[1] >> g1) & 1) << 4)),
-						i32((p[2] >> 4) | (((q[2] >> g1) & 1) << 4)),
-						i32((p[3] >> 4) | (((q[3] >> g1) & 1) << 4)),
-						i32((p[4] >> 4) | (((q[4] >> g1) & 1) << 4)),
-						i32((p[5] >> 4) | (((q[5] >> g1) & 1) << 4)),
-						i32((p[6] >> 4) | (((q[6] >> g1) & 1) << 4)),
-						i32((p[7] >> 4) | (((q[7] >> g1) & 1) << 4)),
-					)
-					acc0 = acc0 + w0 * load_i32x8_ptr(xp + x0_base + j)
-					acc1 = acc1 + w1 * load_i32x8_ptr(xp + x1_base + j)
+					acc0 = acc0 + unpack_q5_lo_i32x8(p, q, g0) * load_i32x8_ptr(xp + x0_base + j)
+					acc1 = acc1 + unpack_q5_hi_i32x8(p, q, g1) * load_i32x8_ptr(xp + x1_base + j)
 				}
 			}
 			total_dot += sc0 * acc0.sum() + sc1 * acc1.sum()
@@ -262,36 +300,14 @@ pub fn dot_q6_k_q8_k(weights []u8, offset int, blocks int, act &Q8KRow) f32 {
 			mut acc_lo := simd.splat_i32x8(0)
 			for j := 0; j < 16; j += 8 {
 				unsafe {
-					lp := dp + low + j
-					hp := dp + high + j
-					w := simd.i32x8(
-						i32((int((lp[0] >> shift) & 15) | (int((hp[0] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[1] >> shift) & 15) | (int((hp[1] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[2] >> shift) & 15) | (int((hp[2] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[3] >> shift) & 15) | (int((hp[3] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[4] >> shift) & 15) | (int((hp[4] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[5] >> shift) & 15) | (int((hp[5] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[6] >> shift) & 15) | (int((hp[6] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[7] >> shift) & 15) | (int((hp[7] >> high_shift) & 3) << 4)) - 32),
-					)
+					w := unpack_q6_i32x8(dp + low + j, dp + high + j, shift, high_shift)
 					acc_lo = acc_lo + w * load_i32x8_ptr(xp + in_base + j)
 				}
 			}
 			mut acc_hi := simd.splat_i32x8(0)
 			for j := 16; j < 32; j += 8 {
 				unsafe {
-					lp := dp + low + j
-					hp := dp + high + j
-					w := simd.i32x8(
-						i32((int((lp[0] >> shift) & 15) | (int((hp[0] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[1] >> shift) & 15) | (int((hp[1] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[2] >> shift) & 15) | (int((hp[2] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[3] >> shift) & 15) | (int((hp[3] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[4] >> shift) & 15) | (int((hp[4] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[5] >> shift) & 15) | (int((hp[5] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[6] >> shift) & 15) | (int((hp[6] >> high_shift) & 3) << 4)) - 32),
-						i32((int((lp[7] >> shift) & 15) | (int((hp[7] >> high_shift) & 3) << 4)) - 32),
-					)
+					w := unpack_q6_i32x8(dp + low + j, dp + high + j, shift, high_shift)
 					acc_hi = acc_hi + w * load_i32x8_ptr(xp + in_base + j)
 				}
 			}
@@ -311,33 +327,21 @@ fn project_q4_k_q8_k_range(data []u8, act &Q8KRow, out_ptr &f32, row_start int, 
 	xp := unsafe { &i32(act.quants_i32.data) }
 	bp := unsafe { &i32(act.bsums.data) }
 	mut row := row_start
-	for ; row + 4 <= row_end; row += 4 {
+	for ; row + 2 <= row_end; row += 2 {
 		mut b0 := row * row_bytes
 		mut b1 := b0 + row_bytes
-		mut b2 := b1 + row_bytes
-		mut b3 := b2 + row_bytes
 		mut s0 := f32(0)
 		mut s1 := f32(0)
-		mut s2 := f32(0)
-		mut s3 := f32(0)
 		for blk in 0 .. blocks {
 			a_scale := act.scales[blk]
 			d0 := half_to_float(binary.little_endian_u16_at(data, b0)) * a_scale
 			dm0 := half_to_float(binary.little_endian_u16_at(data, b0 + 2)) * a_scale
 			d1 := half_to_float(binary.little_endian_u16_at(data, b1)) * a_scale
 			dm1 := half_to_float(binary.little_endian_u16_at(data, b1 + 2)) * a_scale
-			d2 := half_to_float(binary.little_endian_u16_at(data, b2)) * a_scale
-			dm2 := half_to_float(binary.little_endian_u16_at(data, b2 + 2)) * a_scale
-			d3 := half_to_float(binary.little_endian_u16_at(data, b3)) * a_scale
-			dm3 := half_to_float(binary.little_endian_u16_at(data, b3 + 2)) * a_scale
 			mut td0 := i32(0)
 			mut tm0 := i32(0)
 			mut td1 := i32(0)
 			mut tm1 := i32(0)
-			mut td2 := i32(0)
-			mut tm2 := i32(0)
-			mut td3 := i32(0)
-			mut tm3 := i32(0)
 			blk_x := blk * 256
 			blk_bs := blk * 16
 			for pair in 0 .. 4 {
@@ -349,23 +353,12 @@ fn project_q4_k_q8_k_range(data []u8, act &Q8KRow, out_ptr &f32, row_start int, 
 				sc01, mn01 := qk_scale_min(dp, b0, g1)
 				sc10, mn10 := qk_scale_min(dp, b1, g0)
 				sc11, mn11 := qk_scale_min(dp, b1, g1)
-				sc20, mn20 := qk_scale_min(dp, b2, g0)
-				sc21, mn21 := qk_scale_min(dp, b2, g1)
-				sc30, mn30 := qk_scale_min(dp, b3, g0)
-				sc31, mn31 := qk_scale_min(dp, b3, g1)
 				tm0 += mn00 * bs0 + mn01 * bs1
 				tm1 += mn10 * bs0 + mn11 * bs1
-				tm2 += mn20 * bs0 + mn21 * bs1
-				tm3 += mn30 * bs0 + mn31 * bs1
-
 				mut a00 := simd.splat_i32x8(0)
 				mut a01 := simd.splat_i32x8(0)
 				mut a10 := simd.splat_i32x8(0)
 				mut a11 := simd.splat_i32x8(0)
-				mut a20 := simd.splat_i32x8(0)
-				mut a21 := simd.splat_i32x8(0)
-				mut a30 := simd.splat_i32x8(0)
-				mut a31 := simd.splat_i32x8(0)
 				q_off := 16 + pair * 32
 				x0_base := blk_x + g0 * 32
 				x1_base := blk_x + g1 * 32
@@ -374,57 +367,24 @@ fn project_q4_k_q8_k_range(data []u8, act &Q8KRow, out_ptr &f32, row_start int, 
 					x1v := load_i32x8_ptr(unsafe { xp + x1_base + j })
 					unsafe {
 						p0 := dp + b0 + q_off + j
-						a00 = a00 + simd.i32x8(i32(p0[0] & 15), i32(p0[1] & 15), i32(p0[2] & 15),
-							i32(p0[3] & 15), i32(p0[4] & 15), i32(p0[5] & 15), i32(p0[6] & 15),
-							i32(p0[7] & 15)) * x0v
-						a01 = a01 + simd.i32x8(i32(p0[0] >> 4), i32(p0[1] >> 4), i32(p0[2] >> 4),
-							i32(p0[3] >> 4), i32(p0[4] >> 4), i32(p0[5] >> 4), i32(p0[6] >> 4),
-							i32(p0[7] >> 4)) * x1v
-
+						a00 = a00 + unpack_lo4_i32x8(p0) * x0v
+						a01 = a01 + unpack_hi4_i32x8(p0) * x1v
 						p1 := dp + b1 + q_off + j
-						a10 = a10 + simd.i32x8(i32(p1[0] & 15), i32(p1[1] & 15), i32(p1[2] & 15),
-							i32(p1[3] & 15), i32(p1[4] & 15), i32(p1[5] & 15), i32(p1[6] & 15),
-							i32(p1[7] & 15)) * x0v
-						a11 = a11 + simd.i32x8(i32(p1[0] >> 4), i32(p1[1] >> 4), i32(p1[2] >> 4),
-							i32(p1[3] >> 4), i32(p1[4] >> 4), i32(p1[5] >> 4), i32(p1[6] >> 4),
-							i32(p1[7] >> 4)) * x1v
-
-						p2 := dp + b2 + q_off + j
-						a20 = a20 + simd.i32x8(i32(p2[0] & 15), i32(p2[1] & 15), i32(p2[2] & 15),
-							i32(p2[3] & 15), i32(p2[4] & 15), i32(p2[5] & 15), i32(p2[6] & 15),
-							i32(p2[7] & 15)) * x0v
-						a21 = a21 + simd.i32x8(i32(p2[0] >> 4), i32(p2[1] >> 4), i32(p2[2] >> 4),
-							i32(p2[3] >> 4), i32(p2[4] >> 4), i32(p2[5] >> 4), i32(p2[6] >> 4),
-							i32(p2[7] >> 4)) * x1v
-
-						p3 := dp + b3 + q_off + j
-						a30 = a30 + simd.i32x8(i32(p3[0] & 15), i32(p3[1] & 15), i32(p3[2] & 15),
-							i32(p3[3] & 15), i32(p3[4] & 15), i32(p3[5] & 15), i32(p3[6] & 15),
-							i32(p3[7] & 15)) * x0v
-						a31 = a31 + simd.i32x8(i32(p3[0] >> 4), i32(p3[1] >> 4), i32(p3[2] >> 4),
-							i32(p3[3] >> 4), i32(p3[4] >> 4), i32(p3[5] >> 4), i32(p3[6] >> 4),
-							i32(p3[7] >> 4)) * x1v
+						a10 = a10 + unpack_lo4_i32x8(p1) * x0v
+						a11 = a11 + unpack_hi4_i32x8(p1) * x1v
 					}
 				}
 				td0 += sc00 * a00.sum() + sc01 * a01.sum()
 				td1 += sc10 * a10.sum() + sc11 * a11.sum()
-				td2 += sc20 * a20.sum() + sc21 * a21.sum()
-				td3 += sc30 * a30.sum() + sc31 * a31.sum()
 			}
 			s0 += d0 * f32(td0) - dm0 * f32(tm0)
 			s1 += d1 * f32(td1) - dm1 * f32(tm1)
-			s2 += d2 * f32(td2) - dm2 * f32(tm2)
-			s3 += d3 * f32(td3) - dm3 * f32(tm3)
 			b0 += 144
 			b1 += 144
-			b2 += 144
-			b3 += 144
 		}
 		unsafe {
 			out_ptr[row] = s0
 			out_ptr[row + 1] = s1
-			out_ptr[row + 2] = s2
-			out_ptr[row + 3] = s3
 		}
 	}
 	for ; row < row_end; row++ {
@@ -442,33 +402,21 @@ fn project_q5_k_q8_k_range(data []u8, act &Q8KRow, out_ptr &f32, row_start int, 
 	xp := unsafe { &i32(act.quants_i32.data) }
 	bp := unsafe { &i32(act.bsums.data) }
 	mut row := row_start
-	for ; row + 4 <= row_end; row += 4 {
+	for ; row + 2 <= row_end; row += 2 {
 		mut b0 := row * row_bytes
 		mut b1 := b0 + row_bytes
-		mut b2 := b1 + row_bytes
-		mut b3 := b2 + row_bytes
 		mut s0 := f32(0)
 		mut s1 := f32(0)
-		mut s2 := f32(0)
-		mut s3 := f32(0)
 		for blk in 0 .. blocks {
 			a_scale := act.scales[blk]
 			d0 := half_to_float(binary.little_endian_u16_at(data, b0)) * a_scale
 			dm0 := half_to_float(binary.little_endian_u16_at(data, b0 + 2)) * a_scale
 			d1 := half_to_float(binary.little_endian_u16_at(data, b1)) * a_scale
 			dm1 := half_to_float(binary.little_endian_u16_at(data, b1 + 2)) * a_scale
-			d2 := half_to_float(binary.little_endian_u16_at(data, b2)) * a_scale
-			dm2 := half_to_float(binary.little_endian_u16_at(data, b2 + 2)) * a_scale
-			d3 := half_to_float(binary.little_endian_u16_at(data, b3)) * a_scale
-			dm3 := half_to_float(binary.little_endian_u16_at(data, b3 + 2)) * a_scale
 			mut td0 := i32(0)
 			mut tm0 := i32(0)
 			mut td1 := i32(0)
 			mut tm1 := i32(0)
-			mut td2 := i32(0)
-			mut tm2 := i32(0)
-			mut td3 := i32(0)
-			mut tm3 := i32(0)
 			blk_x := blk * 256
 			blk_bs := blk * 16
 			for pair in 0 .. 4 {
@@ -480,23 +428,12 @@ fn project_q5_k_q8_k_range(data []u8, act &Q8KRow, out_ptr &f32, row_start int, 
 				sc01, mn01 := qk_scale_min(dp, b0, g1)
 				sc10, mn10 := qk_scale_min(dp, b1, g0)
 				sc11, mn11 := qk_scale_min(dp, b1, g1)
-				sc20, mn20 := qk_scale_min(dp, b2, g0)
-				sc21, mn21 := qk_scale_min(dp, b2, g1)
-				sc30, mn30 := qk_scale_min(dp, b3, g0)
-				sc31, mn31 := qk_scale_min(dp, b3, g1)
 				tm0 += mn00 * bs0 + mn01 * bs1
 				tm1 += mn10 * bs0 + mn11 * bs1
-				tm2 += mn20 * bs0 + mn21 * bs1
-				tm3 += mn30 * bs0 + mn31 * bs1
-
 				mut a00 := simd.splat_i32x8(0)
 				mut a01 := simd.splat_i32x8(0)
 				mut a10 := simd.splat_i32x8(0)
 				mut a11 := simd.splat_i32x8(0)
-				mut a20 := simd.splat_i32x8(0)
-				mut a21 := simd.splat_i32x8(0)
-				mut a30 := simd.splat_i32x8(0)
-				mut a31 := simd.splat_i32x8(0)
 				q_off := 48 + pair * 32
 				x0_base := blk_x + g0 * 32
 				x1_base := blk_x + g1 * 32
@@ -506,116 +443,25 @@ fn project_q5_k_q8_k_range(data []u8, act &Q8KRow, out_ptr &f32, row_start int, 
 					unsafe {
 						p0 := dp + b0 + q_off + j
 						q0 := dp + b0 + 16 + j
-						a00 = a00 + simd.i32x8(
-							i32((p0[0] & 15) | (((q0[0] >> g0) & 1) << 4)),
-							i32((p0[1] & 15) | (((q0[1] >> g0) & 1) << 4)),
-							i32((p0[2] & 15) | (((q0[2] >> g0) & 1) << 4)),
-							i32((p0[3] & 15) | (((q0[3] >> g0) & 1) << 4)),
-							i32((p0[4] & 15) | (((q0[4] >> g0) & 1) << 4)),
-							i32((p0[5] & 15) | (((q0[5] >> g0) & 1) << 4)),
-							i32((p0[6] & 15) | (((q0[6] >> g0) & 1) << 4)),
-							i32((p0[7] & 15) | (((q0[7] >> g0) & 1) << 4)),
-						) * x0v
-						a01 = a01 + simd.i32x8(
-							i32((p0[0] >> 4) | (((q0[0] >> g1) & 1) << 4)),
-							i32((p0[1] >> 4) | (((q0[1] >> g1) & 1) << 4)),
-							i32((p0[2] >> 4) | (((q0[2] >> g1) & 1) << 4)),
-							i32((p0[3] >> 4) | (((q0[3] >> g1) & 1) << 4)),
-							i32((p0[4] >> 4) | (((q0[4] >> g1) & 1) << 4)),
-							i32((p0[5] >> 4) | (((q0[5] >> g1) & 1) << 4)),
-							i32((p0[6] >> 4) | (((q0[6] >> g1) & 1) << 4)),
-							i32((p0[7] >> 4) | (((q0[7] >> g1) & 1) << 4)),
-						) * x1v
-
+						a00 = a00 + unpack_q5_lo_i32x8(p0, q0, g0) * x0v
+						a01 = a01 + unpack_q5_hi_i32x8(p0, q0, g1) * x1v
 						p1 := dp + b1 + q_off + j
 						q1 := dp + b1 + 16 + j
-						a10 = a10 + simd.i32x8(
-							i32((p1[0] & 15) | (((q1[0] >> g0) & 1) << 4)),
-							i32((p1[1] & 15) | (((q1[1] >> g0) & 1) << 4)),
-							i32((p1[2] & 15) | (((q1[2] >> g0) & 1) << 4)),
-							i32((p1[3] & 15) | (((q1[3] >> g0) & 1) << 4)),
-							i32((p1[4] & 15) | (((q1[4] >> g0) & 1) << 4)),
-							i32((p1[5] & 15) | (((q1[5] >> g0) & 1) << 4)),
-							i32((p1[6] & 15) | (((q1[6] >> g0) & 1) << 4)),
-							i32((p1[7] & 15) | (((q1[7] >> g0) & 1) << 4)),
-						) * x0v
-						a11 = a11 + simd.i32x8(
-							i32((p1[0] >> 4) | (((q1[0] >> g1) & 1) << 4)),
-							i32((p1[1] >> 4) | (((q1[1] >> g1) & 1) << 4)),
-							i32((p1[2] >> 4) | (((q1[2] >> g1) & 1) << 4)),
-							i32((p1[3] >> 4) | (((q1[3] >> g1) & 1) << 4)),
-							i32((p1[4] >> 4) | (((q1[4] >> g1) & 1) << 4)),
-							i32((p1[5] >> 4) | (((q1[5] >> g1) & 1) << 4)),
-							i32((p1[6] >> 4) | (((q1[6] >> g1) & 1) << 4)),
-							i32((p1[7] >> 4) | (((q1[7] >> g1) & 1) << 4)),
-						) * x1v
-
-						p2 := dp + b2 + q_off + j
-						q2 := dp + b2 + 16 + j
-						a20 = a20 + simd.i32x8(
-							i32((p2[0] & 15) | (((q2[0] >> g0) & 1) << 4)),
-							i32((p2[1] & 15) | (((q2[1] >> g0) & 1) << 4)),
-							i32((p2[2] & 15) | (((q2[2] >> g0) & 1) << 4)),
-							i32((p2[3] & 15) | (((q2[3] >> g0) & 1) << 4)),
-							i32((p2[4] & 15) | (((q2[4] >> g0) & 1) << 4)),
-							i32((p2[5] & 15) | (((q2[5] >> g0) & 1) << 4)),
-							i32((p2[6] & 15) | (((q2[6] >> g0) & 1) << 4)),
-							i32((p2[7] & 15) | (((q2[7] >> g0) & 1) << 4)),
-						) * x0v
-						a21 = a21 + simd.i32x8(
-							i32((p2[0] >> 4) | (((q2[0] >> g1) & 1) << 4)),
-							i32((p2[1] >> 4) | (((q2[1] >> g1) & 1) << 4)),
-							i32((p2[2] >> 4) | (((q2[2] >> g1) & 1) << 4)),
-							i32((p2[3] >> 4) | (((q2[3] >> g1) & 1) << 4)),
-							i32((p2[4] >> 4) | (((q2[4] >> g1) & 1) << 4)),
-							i32((p2[5] >> 4) | (((q2[5] >> g1) & 1) << 4)),
-							i32((p2[6] >> 4) | (((q2[6] >> g1) & 1) << 4)),
-							i32((p2[7] >> 4) | (((q2[7] >> g1) & 1) << 4)),
-						) * x1v
-
-						p3 := dp + b3 + q_off + j
-						q3 := dp + b3 + 16 + j
-						a30 = a30 + simd.i32x8(
-							i32((p3[0] & 15) | (((q3[0] >> g0) & 1) << 4)),
-							i32((p3[1] & 15) | (((q3[1] >> g0) & 1) << 4)),
-							i32((p3[2] & 15) | (((q3[2] >> g0) & 1) << 4)),
-							i32((p3[3] & 15) | (((q3[3] >> g0) & 1) << 4)),
-							i32((p3[4] & 15) | (((q3[4] >> g0) & 1) << 4)),
-							i32((p3[5] & 15) | (((q3[5] >> g0) & 1) << 4)),
-							i32((p3[6] & 15) | (((q3[6] >> g0) & 1) << 4)),
-							i32((p3[7] & 15) | (((q3[7] >> g0) & 1) << 4)),
-						) * x0v
-						a31 = a31 + simd.i32x8(
-							i32((p3[0] >> 4) | (((q3[0] >> g1) & 1) << 4)),
-							i32((p3[1] >> 4) | (((q3[1] >> g1) & 1) << 4)),
-							i32((p3[2] >> 4) | (((q3[2] >> g1) & 1) << 4)),
-							i32((p3[3] >> 4) | (((q3[3] >> g1) & 1) << 4)),
-							i32((p3[4] >> 4) | (((q3[4] >> g1) & 1) << 4)),
-							i32((p3[5] >> 4) | (((q3[5] >> g1) & 1) << 4)),
-							i32((p3[6] >> 4) | (((q3[6] >> g1) & 1) << 4)),
-							i32((p3[7] >> 4) | (((q3[7] >> g1) & 1) << 4)),
-						) * x1v
+						a10 = a10 + unpack_q5_lo_i32x8(p1, q1, g0) * x0v
+						a11 = a11 + unpack_q5_hi_i32x8(p1, q1, g1) * x1v
 					}
 				}
 				td0 += sc00 * a00.sum() + sc01 * a01.sum()
 				td1 += sc10 * a10.sum() + sc11 * a11.sum()
-				td2 += sc20 * a20.sum() + sc21 * a21.sum()
-				td3 += sc30 * a30.sum() + sc31 * a31.sum()
 			}
 			s0 += d0 * f32(td0) - dm0 * f32(tm0)
 			s1 += d1 * f32(td1) - dm1 * f32(tm1)
-			s2 += d2 * f32(td2) - dm2 * f32(tm2)
-			s3 += d3 * f32(td3) - dm3 * f32(tm3)
 			b0 += 176
 			b1 += 176
-			b2 += 176
-			b3 += 176
 		}
 		unsafe {
 			out_ptr[row] = s0
 			out_ptr[row + 1] = s1
-			out_ptr[row + 2] = s2
-			out_ptr[row + 3] = s3
 		}
 	}
 	for ; row < row_end; row++ {
@@ -632,25 +478,17 @@ fn project_q6_k_q8_k_range(data []u8, act &Q8KRow, out_ptr &f32, row_start int, 
 	dp := unsafe { &u8(data.data) }
 	xp := unsafe { &i32(act.quants_i32.data) }
 	mut row := row_start
-	for ; row + 4 <= row_end; row += 4 {
+	for ; row + 2 <= row_end; row += 2 {
 		mut b0 := row * row_bytes
 		mut b1 := b0 + row_bytes
-		mut b2 := b1 + row_bytes
-		mut b3 := b2 + row_bytes
 		mut s0 := f32(0)
 		mut s1 := f32(0)
-		mut s2 := f32(0)
-		mut s3 := f32(0)
 		for blk in 0 .. blocks {
 			a_scale := act.scales[blk]
 			d0 := half_to_float(binary.little_endian_u16_at(data, b0 + 208)) * a_scale
 			d1 := half_to_float(binary.little_endian_u16_at(data, b1 + 208)) * a_scale
-			d2 := half_to_float(binary.little_endian_u16_at(data, b2 + 208)) * a_scale
-			d3 := half_to_float(binary.little_endian_u16_at(data, b3 + 208)) * a_scale
 			mut td0 := i32(0)
 			mut td1 := i32(0)
-			mut td2 := i32(0)
-			mut td3 := i32(0)
 			blk_x := blk * 256
 			for group in 0 .. 8 {
 				half := group / 4
@@ -662,116 +500,24 @@ fn project_q6_k_q8_k_range(data []u8, act &Q8KRow, out_ptr &f32, row_start int, 
 				sc_off := 192 + group * 2
 				mut a0_lo := simd.splat_i32x8(0)
 				mut a1_lo := simd.splat_i32x8(0)
-				mut a2_lo := simd.splat_i32x8(0)
-				mut a3_lo := simd.splat_i32x8(0)
 				for j := 0; j < 16; j += 8 {
 					xv := load_i32x8_ptr(unsafe { xp + in_base + j })
 					unsafe {
-						lp0 := dp + b0 + low_off + j
-						hp0 := dp + b0 + high_off + j
-						a0_lo = a0_lo + simd.i32x8(
-							i32((int((lp0[0] >> shift) & 15) | (int((hp0[0] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[1] >> shift) & 15) | (int((hp0[1] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[2] >> shift) & 15) | (int((hp0[2] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[3] >> shift) & 15) | (int((hp0[3] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[4] >> shift) & 15) | (int((hp0[4] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[5] >> shift) & 15) | (int((hp0[5] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[6] >> shift) & 15) | (int((hp0[6] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[7] >> shift) & 15) | (int((hp0[7] >> high_shift) & 3) << 4)) - 32),
-						) * xv
-						lp1 := dp + b1 + low_off + j
-						hp1 := dp + b1 + high_off + j
-						a1_lo = a1_lo + simd.i32x8(
-							i32((int((lp1[0] >> shift) & 15) | (int((hp1[0] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[1] >> shift) & 15) | (int((hp1[1] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[2] >> shift) & 15) | (int((hp1[2] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[3] >> shift) & 15) | (int((hp1[3] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[4] >> shift) & 15) | (int((hp1[4] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[5] >> shift) & 15) | (int((hp1[5] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[6] >> shift) & 15) | (int((hp1[6] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[7] >> shift) & 15) | (int((hp1[7] >> high_shift) & 3) << 4)) - 32),
-						) * xv
-						lp2 := dp + b2 + low_off + j
-						hp2 := dp + b2 + high_off + j
-						a2_lo = a2_lo + simd.i32x8(
-							i32((int((lp2[0] >> shift) & 15) | (int((hp2[0] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[1] >> shift) & 15) | (int((hp2[1] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[2] >> shift) & 15) | (int((hp2[2] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[3] >> shift) & 15) | (int((hp2[3] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[4] >> shift) & 15) | (int((hp2[4] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[5] >> shift) & 15) | (int((hp2[5] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[6] >> shift) & 15) | (int((hp2[6] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[7] >> shift) & 15) | (int((hp2[7] >> high_shift) & 3) << 4)) - 32),
-						) * xv
-						lp3 := dp + b3 + low_off + j
-						hp3 := dp + b3 + high_off + j
-						a3_lo = a3_lo + simd.i32x8(
-							i32((int((lp3[0] >> shift) & 15) | (int((hp3[0] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[1] >> shift) & 15) | (int((hp3[1] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[2] >> shift) & 15) | (int((hp3[2] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[3] >> shift) & 15) | (int((hp3[3] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[4] >> shift) & 15) | (int((hp3[4] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[5] >> shift) & 15) | (int((hp3[5] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[6] >> shift) & 15) | (int((hp3[6] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[7] >> shift) & 15) | (int((hp3[7] >> high_shift) & 3) << 4)) - 32),
-						) * xv
+						a0_lo = a0_lo +
+							unpack_q6_i32x8(dp + b0 + low_off + j, dp + b0 + high_off + j, shift, high_shift) * xv
+						a1_lo = a1_lo +
+							unpack_q6_i32x8(dp + b1 + low_off + j, dp + b1 + high_off + j, shift, high_shift) * xv
 					}
 				}
 				mut a0_hi := simd.splat_i32x8(0)
 				mut a1_hi := simd.splat_i32x8(0)
-				mut a2_hi := simd.splat_i32x8(0)
-				mut a3_hi := simd.splat_i32x8(0)
 				for j := 16; j < 32; j += 8 {
 					xv := load_i32x8_ptr(unsafe { xp + in_base + j })
 					unsafe {
-						lp0 := dp + b0 + low_off + j
-						hp0 := dp + b0 + high_off + j
-						a0_hi = a0_hi + simd.i32x8(
-							i32((int((lp0[0] >> shift) & 15) | (int((hp0[0] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[1] >> shift) & 15) | (int((hp0[1] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[2] >> shift) & 15) | (int((hp0[2] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[3] >> shift) & 15) | (int((hp0[3] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[4] >> shift) & 15) | (int((hp0[4] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[5] >> shift) & 15) | (int((hp0[5] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[6] >> shift) & 15) | (int((hp0[6] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp0[7] >> shift) & 15) | (int((hp0[7] >> high_shift) & 3) << 4)) - 32),
-						) * xv
-						lp1 := dp + b1 + low_off + j
-						hp1 := dp + b1 + high_off + j
-						a1_hi = a1_hi + simd.i32x8(
-							i32((int((lp1[0] >> shift) & 15) | (int((hp1[0] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[1] >> shift) & 15) | (int((hp1[1] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[2] >> shift) & 15) | (int((hp1[2] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[3] >> shift) & 15) | (int((hp1[3] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[4] >> shift) & 15) | (int((hp1[4] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[5] >> shift) & 15) | (int((hp1[5] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[6] >> shift) & 15) | (int((hp1[6] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp1[7] >> shift) & 15) | (int((hp1[7] >> high_shift) & 3) << 4)) - 32),
-						) * xv
-						lp2 := dp + b2 + low_off + j
-						hp2 := dp + b2 + high_off + j
-						a2_hi = a2_hi + simd.i32x8(
-							i32((int((lp2[0] >> shift) & 15) | (int((hp2[0] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[1] >> shift) & 15) | (int((hp2[1] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[2] >> shift) & 15) | (int((hp2[2] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[3] >> shift) & 15) | (int((hp2[3] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[4] >> shift) & 15) | (int((hp2[4] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[5] >> shift) & 15) | (int((hp2[5] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[6] >> shift) & 15) | (int((hp2[6] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp2[7] >> shift) & 15) | (int((hp2[7] >> high_shift) & 3) << 4)) - 32),
-						) * xv
-						lp3 := dp + b3 + low_off + j
-						hp3 := dp + b3 + high_off + j
-						a3_hi = a3_hi + simd.i32x8(
-							i32((int((lp3[0] >> shift) & 15) | (int((hp3[0] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[1] >> shift) & 15) | (int((hp3[1] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[2] >> shift) & 15) | (int((hp3[2] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[3] >> shift) & 15) | (int((hp3[3] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[4] >> shift) & 15) | (int((hp3[4] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[5] >> shift) & 15) | (int((hp3[5] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[6] >> shift) & 15) | (int((hp3[6] >> high_shift) & 3) << 4)) - 32),
-							i32((int((lp3[7] >> shift) & 15) | (int((hp3[7] >> high_shift) & 3) << 4)) - 32),
-						) * xv
+						a0_hi = a0_hi +
+							unpack_q6_i32x8(dp + b0 + low_off + j, dp + b0 + high_off + j, shift, high_shift) * xv
+						a1_hi = a1_hi +
+							unpack_q6_i32x8(dp + b1 + low_off + j, dp + b1 + high_off + j, shift, high_shift) * xv
 					}
 				}
 				unsafe {
@@ -779,26 +525,16 @@ fn project_q6_k_q8_k_range(data []u8, act &Q8KRow, out_ptr &f32, row_start int, 
 						i32(i8(dp[b0 + sc_off + 1])) * a0_hi.sum()
 					td1 += i32(i8(dp[b1 + sc_off])) * a1_lo.sum() +
 						i32(i8(dp[b1 + sc_off + 1])) * a1_hi.sum()
-					td2 += i32(i8(dp[b2 + sc_off])) * a2_lo.sum() +
-						i32(i8(dp[b2 + sc_off + 1])) * a2_hi.sum()
-					td3 += i32(i8(dp[b3 + sc_off])) * a3_lo.sum() +
-						i32(i8(dp[b3 + sc_off + 1])) * a3_hi.sum()
 				}
 			}
 			s0 += d0 * f32(td0)
 			s1 += d1 * f32(td1)
-			s2 += d2 * f32(td2)
-			s3 += d3 * f32(td3)
 			b0 += 210
 			b1 += 210
-			b2 += 210
-			b3 += 210
 		}
 		unsafe {
 			out_ptr[row] = s0
 			out_ptr[row + 1] = s1
-			out_ptr[row + 2] = s2
-			out_ptr[row + 3] = s3
 		}
 	}
 	for ; row < row_end; row++ {
@@ -1031,12 +767,8 @@ fn project_q4_k_q8_k_batch_range(data []u8, rows int, acts []Q8KRow, batch int, 
 					for j := 0; j < 32; j += 8 {
 						unsafe {
 							p := dp + qs_base + j
-							w0 := simd.i32x8(i32(p[0] & 15), i32(p[1] & 15), i32(p[2] & 15),
-								i32(p[3] & 15), i32(p[4] & 15), i32(p[5] & 15), i32(p[6] & 15),
-								i32(p[7] & 15))
-							w1 := simd.i32x8(i32(p[0] >> 4), i32(p[1] >> 4), i32(p[2] >> 4),
-								i32(p[3] >> 4), i32(p[4] >> 4), i32(p[5] >> 4), i32(p[6] >> 4),
-								i32(p[7] >> 4))
+							w0 := unpack_lo4_i32x8(p)
+							w1 := unpack_hi4_i32x8(p)
 							a00 = a00 + w0 * load_i32x8_ptr(x0 + x0_base + j)
 							a01 = a01 + w1 * load_i32x8_ptr(x0 + x1_base + j)
 							a10 = a10 + w0 * load_i32x8_ptr(x1 + x0_base + j)
@@ -1122,18 +854,7 @@ fn project_q6_k_q8_k_batch_range(data []u8, rows int, acts []Q8KRow, batch int, 
 					mut a3_lo := simd.splat_i32x8(0)
 					for j := 0; j < 16; j += 8 {
 						unsafe {
-							lp := dp + low + j
-							hp := dp + high + j
-							w := simd.i32x8(
-								i32((int((lp[0] >> shift) & 15) | (int((hp[0] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[1] >> shift) & 15) | (int((hp[1] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[2] >> shift) & 15) | (int((hp[2] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[3] >> shift) & 15) | (int((hp[3] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[4] >> shift) & 15) | (int((hp[4] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[5] >> shift) & 15) | (int((hp[5] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[6] >> shift) & 15) | (int((hp[6] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[7] >> shift) & 15) | (int((hp[7] >> high_shift) & 3) << 4)) - 32),
-							)
+							w := unpack_q6_i32x8(dp + low + j, dp + high + j, shift, high_shift)
 							a0_lo = a0_lo + w * load_i32x8_ptr(x0 + in_base + j)
 							a1_lo = a1_lo + w * load_i32x8_ptr(x1 + in_base + j)
 							a2_lo = a2_lo + w * load_i32x8_ptr(x2 + in_base + j)
@@ -1146,18 +867,7 @@ fn project_q6_k_q8_k_batch_range(data []u8, rows int, acts []Q8KRow, batch int, 
 					mut a3_hi := simd.splat_i32x8(0)
 					for j := 16; j < 32; j += 8 {
 						unsafe {
-							lp := dp + low + j
-							hp := dp + high + j
-							w := simd.i32x8(
-								i32((int((lp[0] >> shift) & 15) | (int((hp[0] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[1] >> shift) & 15) | (int((hp[1] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[2] >> shift) & 15) | (int((hp[2] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[3] >> shift) & 15) | (int((hp[3] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[4] >> shift) & 15) | (int((hp[4] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[5] >> shift) & 15) | (int((hp[5] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[6] >> shift) & 15) | (int((hp[6] >> high_shift) & 3) << 4)) - 32),
-								i32((int((lp[7] >> shift) & 15) | (int((hp[7] >> high_shift) & 3) << 4)) - 32),
-							)
+							w := unpack_q6_i32x8(dp + low + j, dp + high + j, shift, high_shift)
 							a0_hi = a0_hi + w * load_i32x8_ptr(x0 + in_base + j)
 							a1_hi = a1_hi + w * load_i32x8_ptr(x1 + in_base + j)
 							a2_hi = a2_hi + w * load_i32x8_ptr(x2 + in_base + j)
@@ -1261,26 +971,8 @@ fn project_q5_k_q8_k_batch_range(data []u8, rows int, acts []Q8KRow, batch int, 
 						unsafe {
 							p := dp + qs_base + j
 							q := dp + qh_base + j
-							w0 := simd.i32x8(
-								i32((p[0] & 15) | (((q[0] >> g0) & 1) << 4)),
-								i32((p[1] & 15) | (((q[1] >> g0) & 1) << 4)),
-								i32((p[2] & 15) | (((q[2] >> g0) & 1) << 4)),
-								i32((p[3] & 15) | (((q[3] >> g0) & 1) << 4)),
-								i32((p[4] & 15) | (((q[4] >> g0) & 1) << 4)),
-								i32((p[5] & 15) | (((q[5] >> g0) & 1) << 4)),
-								i32((p[6] & 15) | (((q[6] >> g0) & 1) << 4)),
-								i32((p[7] & 15) | (((q[7] >> g0) & 1) << 4)),
-							)
-							w1 := simd.i32x8(
-								i32((p[0] >> 4) | (((q[0] >> g1) & 1) << 4)),
-								i32((p[1] >> 4) | (((q[1] >> g1) & 1) << 4)),
-								i32((p[2] >> 4) | (((q[2] >> g1) & 1) << 4)),
-								i32((p[3] >> 4) | (((q[3] >> g1) & 1) << 4)),
-								i32((p[4] >> 4) | (((q[4] >> g1) & 1) << 4)),
-								i32((p[5] >> 4) | (((q[5] >> g1) & 1) << 4)),
-								i32((p[6] >> 4) | (((q[6] >> g1) & 1) << 4)),
-								i32((p[7] >> 4) | (((q[7] >> g1) & 1) << 4)),
-							)
+							w0 := unpack_q5_lo_i32x8(p, q, g0)
+							w1 := unpack_q5_hi_i32x8(p, q, g1)
 							a00 = a00 + w0 * load_i32x8_ptr(x0 + x0_base + j)
 							a01 = a01 + w1 * load_i32x8_ptr(x0 + x1_base + j)
 							a10 = a10 + w0 * load_i32x8_ptr(x1 + x0_base + j)
