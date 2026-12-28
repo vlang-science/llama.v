@@ -318,5 +318,6 @@ fn test_context_truncate_prefix_matches_fresh_decode() ! {
 	defer { fresh.close() }
 	fresh_logits := fresh.decode(p2)!
 	assert reused_logits == fresh_logits
-	assert model.detokenize(p2).trim_space() == 'Once upon a time, there was a brave boy'
+	detok := model.detokenize(p2)
+	assert detok.trim_space() == 'Once upon a time, there was a brave boy'
 }

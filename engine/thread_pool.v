@@ -16,19 +16,18 @@ struct PoolJob {
 }
 
 // ProjectionPool maintains a lazily spawned set of persistent worker threads
-// synchronized by two reusable barriers so CPU matvec projections avoid
+// synchronized via dedicated V channels so CPU matvec projections avoid
 // per-call thread spawns while tiny or GPU-only models spawn zero threads.
 @[heap]
 struct ProjectionPool {
 	pool_size int
 mut:
-	dispatch_mu &sync.Mutex   = sync.new_mutex()
-	start       &sync.Barrier = unsafe { nil }
-	done        &sync.Barrier = unsafe { nil }
+	dispatch_mu &sync.Mutex = sync.new_mutex()
+	work_chs    []chan bool
+	done_ch     chan bool
 	workers     []thread
 	job         PoolJob
 	started     bool
-	shutdown    bool
 	closed      bool
 }
 
@@ -43,31 +42,34 @@ fn (mut pool ProjectionPool) ensure_started() {
 	if pool.started || pool.pool_size <= 1 {
 		return
 	}
-	pool.start = sync.new_barrier(pool.pool_size)
-	pool.done = sync.new_barrier(pool.pool_size)
-	pool.workers = []thread{cap: pool.pool_size - 1}
+	count := pool.pool_size - 1
+	pool.work_chs = []chan bool{cap: count}
+	pool.done_ch = chan bool{cap: count}
+	pool.workers = []thread{cap: count}
 	for id in 1 .. pool.pool_size {
-		pool.workers << spawn projection_pool_worker(mut pool, id)
+		ch := chan bool{cap: 1}
+		pool.work_chs << ch
+		pool.workers << spawn projection_pool_worker(mut pool, id, ch)
 	}
 	pool.started = true
 }
 
-fn projection_pool_worker(mut pool ProjectionPool, id int) {
+fn projection_pool_worker(mut pool ProjectionPool, id int, work_ch chan bool) {
 	for {
-		pool.start.wait()
-		if pool.shutdown {
+		run := <-work_ch or { return }
+		if !run {
 			return
 		}
-		if id < pool.job.workers {
-			rows := pool.job.rows
-			workers := pool.job.workers
+		rows := pool.job.rows
+		workers := pool.job.workers
+		if id < workers {
 			row_start := id * rows / workers
 			row_end := (id + 1) * rows / workers
 			if row_start < row_end {
 				pool.job.func(row_start, row_end)
 			}
 		}
-		pool.done.wait()
+		pool.done_ch <- true
 	}
 }
 
@@ -103,12 +105,16 @@ fn (mut pool ProjectionPool) execute(rows int, requested_workers int, project fn
 		workers: workers
 		func:    project
 	}
-	pool.start.wait()
+	for id in 1 .. workers {
+		pool.work_chs[id - 1] <- true
+	}
 	row_end := rows / workers
 	if row_end > 0 {
 		project(0, row_end)
 	}
-	pool.done.wait()
+	for _ in 1 .. workers {
+		_ := <-pool.done_ch
+	}
 	pool.job = PoolJob{}
 }
 
@@ -119,10 +125,11 @@ fn (mut pool ProjectionPool) close() {
 		return
 	}
 	pool.closed = true
-	pool.shutdown = true
 	was_started := pool.started
-	if was_started && pool.pool_size > 1 {
-		pool.start.wait()
+	if was_started {
+		for ch in pool.work_chs {
+			ch <- false
+		}
 	}
 	pool.dispatch_mu.unlock()
 	if was_started {
@@ -130,6 +137,7 @@ fn (mut pool ProjectionPool) close() {
 			worker.wait()
 		}
 		pool.workers.clear()
+		pool.work_chs.clear()
 	}
 }
 

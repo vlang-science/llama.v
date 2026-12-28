@@ -87,6 +87,7 @@ pub fn (mut s LlamaServer) listen_and_serve() ! {
 		addr:                 addr
 		listener:             listener
 		handler:              s
+		accept_timeout:       500 * time.millisecond
 		read_timeout:         300 * time.second
 		write_timeout:        300 * time.second
 		worker_num:           math.max(4, s.config.n_parallel * 2)
@@ -107,13 +108,15 @@ pub fn (mut s LlamaServer) start_background() !int {
 	bound := listener.addr()!
 	port := bound.port()!
 	mut http_srv := &http.Server{
-		addr:                 '${s.config.host}:${port}'
-		listener:             listener
-		handler:              s
-		read_timeout:         60 * time.second
-		write_timeout:        60 * time.second
-		worker_num:           math.max(4, s.config.n_parallel * 2)
-		show_startup_message: false
+		addr:                    '${s.config.host}:${port}'
+		listener:                listener
+		handler:                 s
+		accept_timeout:          150 * time.millisecond
+		read_timeout:            15 * time.second
+		write_timeout:           15 * time.second
+		max_keep_alive_requests: 1
+		worker_num:              math.max(2, s.config.n_parallel * 2)
+		show_startup_message:    false
 	}
 	s.http_srv = http_srv
 	s.bg_thread = spawn http_srv.listen_and_serve()
@@ -125,6 +128,7 @@ pub fn (mut s LlamaServer) start_background() !int {
 // stop shuts down the active HTTP listener without closing the underlying model.
 pub fn (mut s LlamaServer) stop() {
 	if !isnil(s.http_srv) {
+		s.http_srv.stop()
 		s.http_srv.shutdown()
 		if s.has_bg {
 			s.bg_thread.wait()

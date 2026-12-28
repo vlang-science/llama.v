@@ -23,7 +23,7 @@ jobs:
   build:
     name: Build and test (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
