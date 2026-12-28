@@ -21,6 +21,7 @@ This file defines operational rules for human maintainers and AI coding agents w
 | `assets/` | Brand vector logo and raster exports (`llama-v-logo.{svg,png}`) | Referenced by `README.md` and `README-ja.md` |
 | `docs/` | Parity matrix & pinned `llama.cpp` inference inventory | `engine-parity.md`, `pinned-inference-inventory.md` |
 | `engine/` | Core `engine` V module: GGUF, tokenizers, attention, samplers, GPU backends | Paired `_d_<backend>` / `_notd_<backend>` files + unit/reference tests |
+| `server/` | OpenAI-compatible and native `llama.cpp` HTTP/SSE server with prefix KV caching | Pure V stdlib (`net.http`, `json2`, `x.secret`, `crypto.subtle`) |
 | `licenses/` | Third-party upstream licenses (`llama.cpp.txt`, etc.) | Packaged in release archives by `ci.yml` |
 | `models/` | Sample `stories260K.gguf`, model licenses, bilingual download guides | Do not commit large GGUF binaries (`.gitignore` excludes `*.gguf` except `stories260K.gguf`) |
 | `shaders/` | Compute shaders & kernels (Vulkan GLSL/SPV, CUDA `.cu`/`.ptx`, Metal, OpenCL, codebooks) | Embedded by backend files in `engine/` |
@@ -33,7 +34,7 @@ Sync rule: whenever a new top-level directory is approved, update this table and
 
 ## 3. Formatting, Linting & Testing Rules
 
-1. **V Formatting:** Run `v fmt -verify *.v engine/*.v` before every commit or PR.
+1. **V Formatting:** Run `v fmt -verify *.v engine/*.v server/*.v` before every commit or PR.
 2. **Locked Dependencies:** Install pinned `vtl`/`vsl` via `v install --locked` before running `v -prod test .`.
 3. **Danger Policy Tests:** Run `node --test .github/danger/dangerfile.test.mjs` when touching `.github/danger/` or `dangerfile.js`.
 4. **Reference & GPU Parity:** Reference fixtures in `tests/reference/` and backend tests (`engine/projection_test.v`, `engine/reference_test.v`) track pinned `llama.cpp` behavior documented in [`docs/engine-parity.md`](docs/engine-parity.md).

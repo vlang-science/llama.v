@@ -16,6 +16,7 @@ pub mut:
 	max_decoded_weight_bytes u64 = f32_weight_byte_limit
 	max_gpu_weight_bytes     u64 = model_byte_limit
 	max_cache_bytes          u64 = cache_byte_limit
+	threads                  int
 }
 
 @[params]
@@ -41,14 +42,180 @@ pub fn open_model(path string, options ModelOptions) !&Model {
 		return err
 	}
 	model.mappings = mappings
+	mut total_size := u64(0)
 	for mapping in mappings {
+		total_size += mapping.size
 		model.lora_budget.max_model_bytes -= mapping.size
 	}
+	model.file_size = total_size
 	return &model
 }
 
+fn (mut model Model) ensure_projection_pool() &ProjectionPool {
+	// Note: caller holds model.lifecycle when called from new_inference_context.
+	if isnil(model.pool) {
+		limit := effective_thread_limit(model.options.threads)
+		if limit > 1 {
+			model.pool = new_projection_pool(limit)
+		}
+	}
+	return model.pool
+}
+
+// architecture returns the GGUF general.architecture string.
 pub fn (model &Model) architecture() string {
 	return model.arch
+}
+
+// name returns the GGUF general.name metadata value or the architecture name.
+pub fn (model &Model) name() string {
+	return if model.model_name != '' { model.model_name } else { model.arch }
+}
+
+// chat_template returns the GGUF tokenizer.chat_template metadata string if present.
+pub fn (model &Model) chat_template() string {
+	return model.chat_template
+}
+
+// vocab_size returns the number of entries in the model vocabulary.
+pub fn (model &Model) vocab_size() int {
+	return model.tokenizer.tokens.len
+}
+
+// embedding_size returns the hidden embedding width of the model.
+pub fn (model &Model) embedding_size() int {
+	return model.config.dim
+}
+
+// layer_count returns the number of transformer blocks in the model.
+pub fn (model &Model) layer_count() int {
+	return model.config.layers
+}
+
+// param_count returns the total number of tensor elements stored in the model GGUF.
+pub fn (model &Model) param_count() u64 {
+	return model.param_count
+}
+
+// file_size_bytes returns the total byte size of all mapped GGUF shard files.
+pub fn (model &Model) file_size_bytes() u64 {
+	return model.file_size
+}
+
+// file_type_name returns a human-readable GGML quantization label for the model.
+pub fn (model &Model) file_type_name() string {
+	if model.has_file_type {
+		name := gguf_file_type_label(model.file_type)
+		if name != '' {
+			return name
+		}
+	}
+	return weight_kind_label(model.dominant_kind)
+}
+
+// has_recurrent_layers reports whether the model contains recurrent state layers
+// (such as DeltaNet or ShortConv) that cannot be truncated in O(1).
+pub fn (model &Model) has_recurrent_layers() bool {
+	_, recurrent := model.config.cache_elements()
+	return recurrent > 0
+}
+
+// active_backend_name returns the configured backend label (CPU, Vulkan, CUDA, Metal, or OpenCL).
+pub fn (model &Model) active_backend_name() string {
+	return match model.options.backend {
+		.cpu { 'CPU' }
+		.vulkan { 'Vulkan' }
+		.cuda { 'CUDA' }
+		.metal { 'Metal' }
+		.opencl { 'OpenCL' }
+		.gpu { 'GPU' }
+	}
+}
+
+// bos_token returns the model's beginning-of-sequence token ID, or -1 if unset.
+pub fn (model &Model) bos_token() int {
+	return model.tokenizer.bos
+}
+
+// eos_token returns the model's primary end-of-sequence token ID, or -1 if unset.
+pub fn (model &Model) eos_token() int {
+	return model.tokenizer.eos
+}
+
+// detokenize converts a slice of token IDs back into UTF-8 text.
+pub fn (mut model Model) detokenize(tokens []int) string {
+	model.lifecycle.lock()
+	defer { model.lifecycle.unlock() }
+	if model.closed {
+		return ''
+	}
+	mut parts := []string{cap: tokens.len}
+	for id in tokens {
+		if id >= 0 && id < model.tokenizer.tokens.len {
+			parts << model.tokenizer.piece(id)
+		}
+	}
+	return parts.join('')
+}
+
+fn gguf_file_type_label(ft u32) string {
+	return match ft {
+		0 { 'F32' }
+		1 { 'F16' }
+		2 { 'Q4_0' }
+		3 { 'Q4_1' }
+		7 { 'Q8_0' }
+		8 { 'Q5_0' }
+		9 { 'Q5_1' }
+		10 { 'Q2_K' }
+		11 { 'Q3_K_S' }
+		12 { 'Q3_K_M' }
+		13 { 'Q3_K_L' }
+		14 { 'Q4_K_S' }
+		15 { 'Q4_K_M' }
+		16 { 'Q5_K_S' }
+		17 { 'Q5_K_M' }
+		18 { 'Q6_K' }
+		19 { 'IQ2_XXS' }
+		20 { 'IQ2_XS' }
+		21 { 'Q2_K_S' }
+		22 { 'IQ3_XS' }
+		23 { 'IQ3_XXS' }
+		24 { 'IQ1_S' }
+		25 { 'IQ4_NL' }
+		26 { 'IQ3_S' }
+		27 { 'IQ3_M' }
+		28 { 'IQ2_S' }
+		29 { 'IQ2_M' }
+		30 { 'IQ4_XS' }
+		31 { 'IQ1_M' }
+		32 { 'BF16' }
+		36 { 'TQ1_0' }
+		37 { 'TQ2_0' }
+		38 { 'MXFP4' }
+		else { '' }
+	}
+}
+
+fn weight_kind_label(kind WeightKind) string {
+	return match kind {
+		.fp32 { 'F32' }
+		.fp16 { 'F16' }
+		.bf16 { 'BF16' }
+		.q4_0 { 'Q4_0' }
+		.q4_1 { 'Q4_1' }
+		.q5_0 { 'Q5_0' }
+		.q5_1 { 'Q5_1' }
+		.q8_0 { 'Q8_0' }
+		.q2_k { 'Q2_K' }
+		.q3_k { 'Q3_K' }
+		.q4_k { 'Q4_K' }
+		.q5_k { 'Q5_K' }
+		.q6_k { 'Q6_K' }
+		.iq4_nl { 'IQ4_NL' }
+		.iq4_xs { 'IQ4_XS' }
+		else { '${kind}'.to_upper() }
+	}
 }
 
 pub fn (model &Model) context_limit() int {
@@ -102,6 +269,10 @@ pub fn (mut model Model) close() ! {
 	if !model.closed {
 		if !isnil(model.offload) {
 			model.offload.close_pending()
+		}
+		if !isnil(model.pool) {
+			model.pool.close()
+			model.pool = unsafe { nil }
 		}
 		for mut adapter in model.lora_adapters {
 			close_mappings(mut adapter.mappings)
@@ -278,6 +449,48 @@ fn (mut context Context) decode_token(id int, output bool, remember bool) ![]f32
 	}
 	context.position++
 	return logits
+}
+
+// position returns the number of tokens currently stored in the context KV cache.
+pub fn (context &Context) position() int {
+	return context.position
+}
+
+// capacity returns the maximum token capacity of the context KV cache.
+pub fn (context &Context) capacity() int {
+	return context.capacity
+}
+
+// truncate_prefix rewinds a pure-attention context back to `keep` cached tokens
+// in O(1) time so subsequent requests can reuse the shared KV cache prefix.
+pub fn (mut context Context) truncate_prefix(keep int) ! {
+	if context.closed {
+		return error('context is closed')
+	}
+	if context.failed {
+		return error('reset the context after a failed decode')
+	}
+	if keep < 0 || keep > context.position {
+		return error('prefix length ${keep} is outside current position ${context.position}')
+	}
+	if keep == 0 {
+		context.reset()!
+		return
+	}
+	if keep == context.position {
+		return
+	}
+	_, recurrent := context.model.config.cache_elements()
+	if recurrent > 0 {
+		return error('prefix truncation is not supported on recurrent models')
+	}
+	if context.cache.cells.len > 0 || !isnil(context.cache.shared) || context.rope_offset != 0 {
+		return error('prefix truncation requires a standard linear KV cache')
+	}
+	context.position = keep
+	context.backend.gpu_rows.clear()
+	context.cache.rollback.clear()
+	context.last_logits = []f32{}
 }
 
 // Return a copy of the logits from the most recent decode or restored state.

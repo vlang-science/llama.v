@@ -37,4 +37,4 @@ jobs:
           version: d339825c9603448b2cbff630078ffc2b746d5269
 
       - name: Check V formatting
-        run: v fmt -verify *.v engine/*.v
+        run: v fmt -verify *.v engine/*.v server/*.v

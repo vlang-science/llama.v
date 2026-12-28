@@ -28,6 +28,15 @@ fn i32x8_bits_to_f32x8(v simd.I32x8) simd.F32x8 {
 	return r
 }
 
+@[inline]
+fn load_i32x8_ptr(p &i32) simd.I32x8 {
+	mut r := simd.I32x8{}
+	unsafe {
+		C.memcpy(&r, p, 32)
+	}
+	return r
+}
+
 // simd_exp_f32x8 computes e^x for 8 lanes in pure V using Cody-Waite range
 // reduction, a degree-6 polynomial on [-ln(2)/2, ln(2)/2], and IEEE-754
 // exponent scaling. Max relative error is under 2e-7 across normal outputs;
@@ -275,14 +284,14 @@ fn project_f32_range(weights []f32, cols int, input []f32, out_ptr &f32, row_sta
 	}
 }
 
-fn project_f32_into(weights []f32, rows int, cols int, input []f32, mut output []f32) ! {
+fn project_f32_into_pool(weights []f32, rows int, cols int, input []f32, mut output []f32, pool &ProjectionPool, thread_limit int) ! {
 	out_ptr := unsafe { &f32(output.data) }
-	workers := projection_workers(rows, cols)
+	workers := projection_workers_for(rows, cols, thread_limit)
 	if workers <= 1 {
 		project_f32_range(weights, cols, input, out_ptr, 0, rows)
 		return
 	}
-	project_row_stripes(rows, workers, fn [weights, cols, input, out_ptr] (start int, end int) {
+	project_row_stripes_with_pool(rows, workers, pool, fn [weights, cols, input, out_ptr] (start int, end int) {
 		project_f32_range(weights, cols, input, out_ptr, start, end)
 	})!
 }

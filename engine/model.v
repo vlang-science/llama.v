@@ -123,11 +123,19 @@ pub struct Model {
 	options             ModelOptions
 	shapes              map[string][]int
 mut:
-	offload       &OffloadLayout = unsafe { nil }
+	offload       &OffloadLayout  = unsafe { nil }
+	pool          &ProjectionPool = unsafe { nil }
 	mappings      []ModelMapping
 	lora_budget   ModelOptions
 	lora_adapters []&LoraAdapter
 	state_digest  []u8
+	model_name    string
+	chat_template string
+	file_type     u32
+	has_file_type bool
+	param_count   u64
+	file_size     u64
+	dominant_kind WeightKind
 	lifecycle     &sync.Mutex = sync.new_mutex()
 	live_contexts int
 	closed        bool
@@ -388,6 +396,24 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 		return err
 	}
 	model.offload = layout.offload
+	model.model_name = source.optional[string]('general.name', architecture) or { architecture }
+	model.chat_template = source.optional[string]('tokenizer.chat_template', '') or { '' }
+	if ft := source.value[u32]('general.file_type') {
+		model.file_type = ft
+		model.has_file_type = true
+	}
+	mut params := u64(0)
+	mut best_kind := WeightKind.fp32
+	mut best_count := u64(0)
+	for _, info in source.tensors {
+		params += info.count
+		if info.count > best_count {
+			best_count = info.count
+			best_kind = info.kind
+		}
+	}
+	model.param_count = params
+	model.dominant_kind = best_kind
 	return model
 }
 

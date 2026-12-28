@@ -7,6 +7,7 @@ export const LLAMA_V_DANGER_CONFIG = {
 		'engine',
 		'licenses',
 		'models',
+		'server',
 		'shaders',
 		'tests',
 	],
