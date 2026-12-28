@@ -22,22 +22,42 @@ enum Q8ActivationMode {
 
 struct ForwardScratch {
 mut:
-	x        []f32
-	normed   []f32
-	q        []f32
-	k        []f32
-	v        []f32
-	qkv      []f32
-	attended []f32
-	scores   []f32
-	attn_out []f32
-	gate     []f32
-	up       []f32
-	ffn_out  []f32
-	logits   []f32
-	cosine   []f32
-	sine     []f32
-	q8_row   Q8Row
+	x              []f32
+	normed         []f32
+	q              []f32
+	k              []f32
+	v              []f32
+	qkv            []f32
+	attended       []f32
+	scores         []f32
+	attn_out       []f32
+	gate           []f32
+	up             []f32
+	ffn_out        []f32
+	logits         []f32
+	cosine         []f32
+	sine           []f32
+	q8_row         Q8Row
+	q8_k_row       Q8KRow
+	moe_logits     []f32
+	moe_expert     []f32
+	moe_shared     []f32
+	device_attn_in []u32
+	// Batched prefill scratch matrices (row-major [batch x width]).
+	batch_x        []f32
+	batch_normed   []f32
+	batch_q        []f32
+	batch_k        []f32
+	batch_v        []f32
+	batch_qkv      []f32
+	batch_attended []f32
+	batch_attn_out []f32
+	batch_gate     []f32
+	batch_up       []f32
+	batch_ffn_out  []f32
+	batch_cos      []f32
+	batch_sin      []f32
+	batch_q8_k     []Q8KRow
 }
 
 @[inline]
@@ -235,6 +255,14 @@ fn (mut handle ProjectorHandle) project_into(weight &WeightMatrix, input []f32, 
 			return
 		}
 		if weight.kind in [.q4_k, .q5_k, .q6_k] {
+			if quantize_row_q8_k_into(input, mut handle.scratch.q8_k_row) {
+				project_q8_k_row_into(weight, &handle.scratch.q8_k_row, mut output, handle.pool,
+					handle.threads)!
+				if weight.scales.len > 0 {
+					weight.apply_scales(mut output)
+				}
+				return
+			}
 			activations := projection_activations(weight.kind, input)
 			project_quantized_with_pool(weight.packed, weight.kind, activations, mut output,
 				handle.pool, handle.threads)!
@@ -247,6 +275,71 @@ fn (mut handle ProjectorHandle) project_into(weight &WeightMatrix, input []f32, 
 	res := handle.project(weight, input)!
 	unsafe {
 		C.memcpy(output.data, res.data, uint(weight.rows) * sizeof(f32))
+	}
+}
+
+fn (mut handle ProjectorHandle) project_batch_into(weight &WeightMatrix, inputs []f32, batch int, mut outputs []f32) ! {
+	if batch <= 0 {
+		return
+	}
+	if batch == 1 {
+		mut out0 := unsafe { outputs[..weight.rows] }
+		handle.project_into(weight, unsafe { inputs[..weight.cols] }, mut out0)!
+		return
+	}
+	if handle.plan == none && handle.loras.len == 0 && handle.projector is CpuProjector {
+		if !weight.kind.is_quantized() {
+			project_f32_batch_into_pool(weight.dense.data.data, weight.rows, weight.cols, inputs,
+				batch, mut outputs, handle.pool, handle.threads)!
+			if weight.scales.len > 0 {
+				for t in 0 .. batch {
+					mut row_out := unsafe { outputs[t * weight.rows..(t + 1) * weight.rows] }
+					weight.apply_scales(mut row_out)
+				}
+			}
+			return
+		}
+		if (weight.kind == .q4_0 && !handle.round_q4_0)
+			|| (weight.kind == .q8_0 && handle.q8_activation_mode == .unrounded) {
+			project_quantized_batch_into_pool(weight, inputs, batch, mut outputs, handle.pool,
+				handle.threads)!
+			if weight.scales.len > 0 {
+				for t in 0 .. batch {
+					mut row_out := unsafe { outputs[t * weight.rows..(t + 1) * weight.rows] }
+					weight.apply_scales(mut row_out)
+				}
+			}
+			return
+		}
+		if weight.kind in [.q4_k, .q5_k, .q6_k] && weight.cols % 256 == 0 {
+			if handle.scratch.batch_q8_k.len < batch {
+				handle.scratch.batch_q8_k = []Q8KRow{len: batch}
+			}
+			mut all_ok := true
+			for t in 0 .. batch {
+				row_in := unsafe { inputs[t * weight.cols..(t + 1) * weight.cols] }
+				if !quantize_row_q8_k_into(row_in, mut handle.scratch.batch_q8_k[t]) {
+					all_ok = false
+					break
+				}
+			}
+			if all_ok {
+				project_q8_k_batch_into_pool(weight, handle.scratch.batch_q8_k[..batch], batch,
+					mut outputs, handle.pool, handle.threads)!
+				if weight.scales.len > 0 {
+					for t in 0 .. batch {
+						mut row_out := unsafe { outputs[t * weight.rows..(t + 1) * weight.rows] }
+						weight.apply_scales(mut row_out)
+					}
+				}
+				return
+			}
+		}
+	}
+	for t in 0 .. batch {
+		row_in := unsafe { inputs[t * weight.cols..(t + 1) * weight.cols] }
+		mut row_out := unsafe { outputs[t * weight.rows..(t + 1) * weight.rows] }
+		handle.project_into(weight, row_in, mut row_out)!
 	}
 }
 

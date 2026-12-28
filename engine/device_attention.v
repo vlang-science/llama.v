@@ -96,7 +96,13 @@ fn (mut handle ProjectorHandle) device_attention(name string, query []f32, c Con
 	if position < 0 || position >= words / row_words || query.len != c.q_size {
 		return error('invalid GPU attention row or query for ${name}')
 	}
-	mut input := []u32{len: plan.input_size}
+	if handle.scratch.device_attn_in.len != plan.input_size {
+		handle.scratch.device_attn_in = []u32{len: plan.input_size}
+	}
+	mut input := unsafe { handle.scratch.device_attn_in }
+	unsafe {
+		C.memset(input.data, 0, uint(plan.input_size) * sizeof(u32))
+	}
 	input[0] = u32(position)
 	input[1] = u32(if window > 0 { math.max(0, position + 1 - window) } else { 0 })
 	input[2] = u32(c.head_size)

@@ -23,6 +23,8 @@ const bench_usage = 'Usage: llama-bench -m MODEL.gguf [options]
   -c, --ctx-size N          Context size override
   -o, --output FORMAT       Output format: md (default), json, or csv
   -fa, --flash-attn [MODE]  Accepted for llama.cpp compatibility
+      --no-mmap             Read model files into RAM instead of memory-mapping
+      --mlock               Lock model pages in RAM (best-effort)
       --no-warmup           Skip warmup pass before timing
   -h, --help                Show benchmark usage'
 
@@ -87,6 +89,12 @@ fn parse_bench_options(args []string) !BenchOptions {
 			}
 			'--no-warmup' {
 				opts.no_warmup = true
+			}
+			'--no-mmap' {
+				opts.engine.no_mmap = true
+			}
+			'--mlock' {
+				opts.engine.mlock = true
 			}
 			'-fa', '--flash-attn' {
 				if i + 1 < args.len && is_flash_attn_value(args[i + 1]) {
@@ -264,7 +272,7 @@ fn run_bench(opts BenchOptions) ![]BenchRow {
 		actual_threads := if requested_threads > 0 {
 			requested_threads
 		} else {
-			math.min(runtime.nr_cpus(), 8)
+			math.min(runtime.nr_cpus(), 12)
 		}
 		model_type := '${model.architecture()} ${format_params_human(model.param_count())} ${model.file_type_name()}'
 		backend_name := model.active_backend_name()
@@ -314,7 +322,6 @@ fn run_bench(opts BenchOptions) ![]BenchRow {
 
 		// Token generation benchmarks (tgN)
 		mut sampler := engine.new_sampler()!
-		mut single := [0]
 		for raw_g in opts.n_gens {
 			if raw_g <= 0 {
 				continue
@@ -324,13 +331,12 @@ fn run_bench(opts BenchOptions) ![]BenchRow {
 			mut samples := []f64{cap: opts.repetitions}
 			for _ in 0 .. opts.repetitions {
 				ctx.reset()!
-				mut logits := ctx.decode([seed_tok])!
+				mut logits := ctx.decode_step(seed_tok)!
 				sw := time.new_stopwatch()
 				for step in 0 .. g {
 					id := sampler.sample(logits)!
 					if step + 1 < g {
-						single[0] = id
-						logits = ctx.decode(single)!
+						logits = ctx.decode_step(id)!
 					}
 				}
 				elapsed_s := f64(sw.elapsed().nanoseconds()) / 1_000_000_000.0

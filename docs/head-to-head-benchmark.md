@@ -60,6 +60,72 @@ Because llama.cpp was not re-interleaved in this second pass, treat the
 direct `main` vs optimized comparison (4.6x) as the strict apples-to-apples
 measurement on current workstation load.
 
+### Wave-3 engine optimizations (2026-12-28)
+
+Measured on the same AMD Ryzen 9 5900X host (12 cores / 24 threads, 15 GiB RAM,
+Linux) comparing baseline `main` (`4bb27a4`, post-PR #27) vs Wave-3
+(`perf/llamacpp-wave3-engine`), both built with:
+
+```bash
+v -no-parallel -cc gcc -prod -no-prod-options -cflags -O3 -cflags -march=native -cflags -fno-lto
+```
+
+using V 0.5.3 (`65b0966`), executed inside the same `systemd-run --user --scope`
+cgroup (`MemoryMax=1500M`, `MemorySwapMax=256M`, `CPUQuota=150%`) to enforce
+identical resource bounds on this shared workstation.
+
+#### 1. `llama-bench` on `models/stories260K.gguf` (default threads, `-r 7`)
+
+Command: `./llama-v bench -m models/stories260K.gguf -p 32,64,128,256 -n 64,128 -r 7`
+
+| Test | Baseline `4bb27a4` (t/s) | Wave-3 (t/s) | Speedup |
+| --- | ---: | ---: | ---: |
+| `pp32` | 4785.32 +/- 855.53 | 60425.10 +/- 3776.91 | 12.63x |
+| `pp64` | 4697.62 +/- 513.25 | 45945.40 +/- 8533.32 | 9.78x |
+| `pp128` | 3988.95 +/- 473.99 | 29309.12 +/- 798.11 | 7.35x |
+| `pp256` | 3739.86 +/- 467.26 | 25392.01 +/- 2978.82 | 6.79x |
+| `tg64` | 4064.40 +/- 798.08 | 4590.50 +/- 532.02 | 1.13x |
+| `tg128` | 3672.00 +/- 534.44 | 3910.33 +/- 355.57 | 1.06x |
+
+#### 2. Interleaved `stories260K.gguf` head-to-head (`n=1` vs `n=512`, 7 reps)
+
+Prompt `Once upon a time`, greedy `--temp 0`, 7 interleaved repetitions. Both
+binaries produced byte-identical 512-token output (1222 chars,
+`sha256=291a8ffcf7786f3229688a868a88fb9670c547bfdf0081467db31d07db612ae2`).
+
+| Engine | Load + prompt (`n=1` median) | `n=512` median | Generation (derived) |
+| --- | ---: | ---: | ---: |
+| Baseline `4bb27a4` | 8.414 ms | 153.269 ms | 3527.7 tok/s |
+| Wave-3 | 7.910 ms | 140.817 ms | 3844.8 tok/s (+9.0%) |
+
+#### 3. Multi-turn prefix KV cache TTFT (`llama-server`, 237 cached prefix tokens)
+
+Measured across 5 cold/warm turn pairs on `models/stories260K.gguf`
+(`-c 512 -np 1`, `n_predict=1`, `temperature=0.0`) via `POST /completion`:
+
+| Engine | Cold prompt TTFT (median) | Warm prefix-hit TTFT (median) | Cached tokens |
+| --- | ---: | ---: | ---: |
+| Baseline `4bb27a4` | 53.416 ms | 4.222 ms | 237 |
+| Wave-3 | 9.227 ms (5.79x faster) | 1.121 ms (3.77x faster) | 237 |
+
+#### 4. Quantized kernel microbenchmarks (`1024x1024`, 1 thread, `-O3 -march=native`)
+
+Measured across 20 repetitions comparing the legacy activation-expansion /
+single-token path against Wave-3 direct `Q8_K` integer SIMD kernels (`Q4_K`,
+`Q5_K`, `Q6_K`), 65536-entry `f16` lookup table, and 4-token batched quantized
+GEMM (`batch=16`):
+
+| Format | Mode | Legacy (ms) | Wave-3 (ms) | Speedup | Max abs error |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Q4_0` | `batch=16` (1T) | 2.863 | 1.898 | 1.51x | 0.00e+00 |
+| `Q8_0` | `batch=16` (1T) | 1.396 | 1.229 | 1.14x | 0.00e+00 |
+| `Q4_K` | `matvec` (1T) | 0.239 | 0.149 | 1.60x | 9.77e-04 |
+| `Q4_K` | `batch=16` (1T) | 3.819 | 1.061 | 3.60x | < 1e-3 |
+| `Q5_K` | `matvec` (1T) | 0.774 | 0.311 | 2.49x | 4.88e-03 |
+| `Q5_K` | `batch=16` (1T) | 12.387 | 1.665 | 7.44x | < 1e-3 |
+| `Q6_K` | `matvec` (1T) | 0.272 | 0.243 | 1.12x | 3.91e-03 |
+| `Q6_K` | `batch=16` (1T) | 4.352 | 1.425 | 3.05x | < 1e-3 |
+
 ## Results: Llama-3.2-1B-Instruct Q4_0 — not quotable yet
 
 The 1B model (GGUF, 773 MB) was measured with the same protocol,

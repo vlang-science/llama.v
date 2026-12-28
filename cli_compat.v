@@ -42,6 +42,8 @@ const server_usage = 'Usage: llama-server -m MODEL.gguf [options]
       --gpu-kv-type TYPE    GPU KV cache storage type (f32, f16, q8_0)
       --cpu-moe             Keep routed expert weights on CPU
   -fa, --flash-attn [MODE]  Accepted for llama.cpp compatibility (on/off/auto)
+      --no-mmap             Read model files into RAM instead of memory-mapping
+      --mlock               Lock model pages in RAM (best-effort)
       --no-warmup           Skip startup warmup decode
   -h, --help                Show server usage'
 
@@ -134,6 +136,12 @@ fn parse_server_options(args []string) !(server.ServerConfig, bool) {
 			}
 			'--no-warmup' {
 				cfg.no_warmup = true
+			}
+			'--no-mmap' {
+				cfg.model_options.no_mmap = true
+			}
+			'--mlock' {
+				cfg.model_options.mlock = true
 			}
 			'--simple-io', '--single-turn', '-st', '--no-display-prompt' {}
 			'-fa', '--flash-attn' {

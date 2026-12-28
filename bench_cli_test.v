@@ -19,6 +19,8 @@ fn test_parse_bench_options() ! {
 		'0',
 		'-o',
 		'json',
+		'--no-mmap',
+		'--mlock',
 		'--no-warmup',
 	])!
 	assert opts.model == 'models/stories260K.gguf'
@@ -27,6 +29,8 @@ fn test_parse_bench_options() ! {
 	assert opts.repetitions == 3
 	assert opts.threads == [1, 2]
 	assert opts.output == 'json'
+	assert opts.engine.no_mmap
+	assert opts.engine.mlock
 	assert opts.no_warmup
 }
 

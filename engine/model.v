@@ -1178,11 +1178,11 @@ fn (layer &AttentionWeights) project_handle_into(normed []f32, c Config, positio
 	mut attended := unsafe { backend.scratch.attended }
 	mut scores := unsafe { backend.scratch.scores }
 	if isnil(cache.shared) {
-		attend_dense_cache_into(q, c, position, position + 1, layer_start, window, cache, mut attended,
-			mut scores)
+		attend_dense_cache_into_pool(q, c, position, position + 1, layer_start, window, cache,
+			mut attended, mut scores, backend.pool, backend.threads)
 	} else {
 		end := layer_start + cache.shared.capacity * c.kv_size
-		attention_into(q, unsafe { cache.shared.keys[layer_start..end] },
+		attention_into_pool(q, unsafe { cache.shared.keys[layer_start..end] },
 			unsafe { cache.shared.values[layer_start..end] }, c, position, AttentionMask{
 				cells:          if window > 0 || c.alibi_slopes.len > 0 {
 					cache.shared.cells
@@ -1196,7 +1196,7 @@ fn (layer &AttentionWeights) project_handle_into(normed []f32, c Config, positio
 				} else {
 					0
 				}
-			}, mut attended, mut scores)
+			}, mut attended, mut scores, backend.pool, backend.threads)
 	}
 	for i, value in gate {
 		attended[i] *= sigmoid(value)
@@ -1339,6 +1339,11 @@ fn attend_dense_cache(query []f32, c Config, position int, end_position int, lay
 }
 
 fn attend_dense_cache_into(query []f32, c Config, position int, end_position int, layer_start int, window int, cache &KvCache, mut result []f32, mut scores []f32) {
+	attend_dense_cache_into_pool(query, c, position, end_position, layer_start, window, cache,
+		mut result, mut scores, unsafe { nil }, 0)
+}
+
+fn attend_dense_cache_into_pool(query []f32, c Config, position int, end_position int, layer_start int, window int, cache &KvCache, mut result []f32, mut scores []f32, pool &ProjectionPool, thread_limit int) {
 	end := layer_start + end_position * c.kv_size
 	mut first := 0
 	mut first_position := 0
@@ -1355,18 +1360,27 @@ fn attend_dense_cache_into(query []f32, c Config, position int, end_position int
 		cells = cache.cells[..end_position]
 	}
 	start := layer_start + first * c.kv_size
-	attention_into(query, unsafe { cache.keys[start..end] }, unsafe { cache.values[start..end] },
+	attention_into_pool(query, unsafe { cache.keys[start..end] }, unsafe { cache.values[start..end] },
 		c, end_position - first - 1, AttentionMask{
 			cells:          cells
 			first_position: first_position
 			query_position: cache.logical_position(position)
-		}, mut result, mut scores)
+		}, mut result, mut scores, pool, thread_limit)
 }
 
 @[params]
 struct DecoderInput {
 	rope      ?MropePosition
 	deepstack []f32
+}
+
+fn (m &Model) forward_scratch(id int, position int, context int, need_logits bool, mut cache KvCache, mut backend ProjectorHandle, input DecoderInput) ![]f32 {
+	embedding := m.forward_embedding_scratch(id, position, context, need_logits, mut cache,
+		mut backend, input)!
+	if !need_logits {
+		return []f32{}
+	}
+	return m.project_logits_scratch(embedding, mut backend)
 }
 
 fn (m &Model) forward(id int, position int, context int, need_logits bool, mut cache KvCache, mut backend ProjectorHandle, input DecoderInput) ![]f32 {
@@ -1378,8 +1392,9 @@ fn (m &Model) forward(id int, position int, context int, need_logits bool, mut c
 	return m.project_logits(embedding, mut backend)
 }
 
-fn (m &Model) project_logits(embedding []f32, mut backend ProjectorHandle) ![]f32 {
-	mut logits := []f32{len: m.classifier.rows}
+fn (m &Model) project_logits_scratch(embedding []f32, mut backend ProjectorHandle) ![]f32 {
+	ensure_f32_buf(mut backend.scratch.logits, m.classifier.rows)
+	mut logits := unsafe { backend.scratch.logits }
 	backend.project_into(m.classifier, embedding, mut logits)!
 	add_bias(mut logits, m.classifier_bias)
 	softcap := m.config.gemma.logit_softcap
@@ -1390,6 +1405,11 @@ fn (m &Model) project_logits(embedding []f32, mut backend ProjectorHandle) ![]f3
 		}
 	}
 	return logits
+}
+
+fn (m &Model) project_logits(embedding []f32, mut backend ProjectorHandle) ![]f32 {
+	logits := m.project_logits_scratch(embedding, mut backend)!
+	return logits.clone()
 }
 
 fn rope_angles_into(frequencies []f64, position int, mut cosine []f32, mut sine []f32) {
@@ -1575,10 +1595,10 @@ fn (c Config) layer_uses_rope(index int) bool {
 }
 
 fn (layer &Layer) finish_scratch(mut x []f32, projected []f32, c Config, index int, norm_options RmsNormOptions, per_layer_input []f32, attention_input []f32, mut backend ProjectorHandle) ! {
-	attention_output := if layer.post_attn_norm.len > 0 {
-		rms_norm(projected, layer.post_attn_norm, c.epsilon, norm_options)
-	} else {
-		projected
+	mut attention_output := unsafe { projected }
+	if layer.post_attn_norm.len > 0 {
+		rms_norm_into(attention_output, layer.post_attn_norm, c.epsilon, norm_options,
+			mut attention_output)
 	}
 	if c.parallel_ffn == .none {
 		simd_add_in_place(mut x, attention_output)
@@ -1599,8 +1619,7 @@ fn (layer &Layer) finish_scratch(mut x []f32, projected []f32, c Config, index i
 			unsafe { C.memcpy(down.data, res.data, uint(c.dim) * sizeof(f32)) }
 		}
 		MoeFfn {
-			res := ffn.project(ffn_input, c, mut backend)!
-			unsafe { C.memcpy(down.data, res.data, uint(c.dim) * sizeof(f32)) }
+			ffn.project_into(ffn_input, c, mut backend, mut down)!
 		}
 		Gemma4Moe {
 			res := ffn.project(ffn_input, x, c, mut backend)!
@@ -1611,16 +1630,14 @@ fn (layer &Layer) finish_scratch(mut x []f32, projected []f32, c Config, index i
 			unsafe { C.memcpy(down.data, res.data, uint(c.dim) * sizeof(f32)) }
 		}
 	}
-	ffn_output := if layer.post_ffn_norm.len > 0 {
-		rms_norm(down, layer.post_ffn_norm, c.epsilon, norm_options)
-	} else {
-		down
+	if layer.post_ffn_norm.len > 0 {
+		rms_norm_into(down, layer.post_ffn_norm, c.epsilon, norm_options, mut down)
 	}
 	if c.parallel_ffn == .none {
-		simd_add_in_place(mut x, ffn_output)
+		simd_add_in_place(mut x, down)
 	} else {
 		for i, value in attention_output {
-			x[i] += value + ffn_output[i]
+			x[i] += value + down[i]
 		}
 	}
 	if !isnil(layer.input_embedding.gate) {
