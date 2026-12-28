@@ -202,8 +202,18 @@ fn (w &WeightMatrix) apply_scales(mut output []f32) {
 	}
 }
 
+const f16_lut = build_f16_lut()
+
+fn build_f16_lut() []f32 {
+	mut table := []f32{len: 65536}
+	for i in 0 .. 65536 {
+		table[i] = half_to_float_scalar(u16(i))
+	}
+	return table
+}
+
 @[inline]
-fn half_to_float(bits u16) f32 {
+fn half_to_float_scalar(bits u16) f32 {
 	sign := u32(bits & 0x8000) << 16
 	exp := u32(bits >> 10) & 31
 	mantissa := u32(bits & 1023)
@@ -216,6 +226,11 @@ fn half_to_float(bits u16) f32 {
 		31 { math.f32_from_bits(sign | 0x7f800000 | (mantissa << 13)) }
 		else { math.f32_from_bits(sign | ((exp + 112) << 23) | (mantissa << 13)) }
 	}
+}
+
+@[direct_array_access; inline; noalloc]
+fn half_to_float(bits u16) f32 {
+	return f16_lut[bits]
 }
 
 @[inline]

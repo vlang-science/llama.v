@@ -177,6 +177,32 @@ fn route_experts(logits []f32, count int) ![]ExpertRoute {
 	return ranked[..count]
 }
 
+fn (ffn &MoeFfn) project_into(input []f32, c Config, mut backend ProjectorHandle, mut out []f32) ! {
+	ensure_f32_buf(mut backend.scratch.moe_logits, ffn.router.rows)
+	mut logits := unsafe { backend.scratch.moe_logits }
+	backend.project_into(ffn.router, input, mut logits)!
+	routes := route_experts(logits, c.experts_used)!
+	backend.route_experts(ffn.experts, routes)!
+	unsafe {
+		C.memset(out.data, 0, uint(out.len) * sizeof(f32))
+	}
+	ensure_f32_buf(mut backend.scratch.moe_expert, out.len)
+	mut expert_out := unsafe { backend.scratch.moe_expert }
+	for route in routes {
+		ffn.experts[route.id].project_into(input, mut backend, mut expert_out)!
+		weight := route.weight * c.expert_scale
+		simd_axpy_in_place(weight, expert_out, mut out)
+	}
+	if ffn.shared_gate.len > 0 {
+		gate := sigmoid(simd_dot_f32(unsafe { &f32(input.data) }, unsafe { &f32(ffn.shared_gate.data) },
+			input.len))
+		ensure_f32_buf(mut backend.scratch.moe_shared, out.len)
+		mut shared_out := unsafe { backend.scratch.moe_shared }
+		ffn.shared.project_into(input, mut backend, mut shared_out)!
+		simd_axpy_in_place(gate, shared_out, mut out)
+	}
+}
+
 fn (ffn &MoeFfn) project(input []f32, c Config, mut backend Projector) ![]f32 {
 	logits := backend.project(ffn.router, input)!
 	mut output := ffn.project_experts(input, logits, c, mut backend)!

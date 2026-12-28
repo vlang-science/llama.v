@@ -17,6 +17,8 @@ pub mut:
 	max_gpu_weight_bytes     u64 = model_byte_limit
 	max_cache_bytes          u64 = cache_byte_limit
 	threads                  int
+	no_mmap                  bool
+	mlock                    bool
 }
 
 @[params]
@@ -36,7 +38,10 @@ pub:
 
 // A Model owns its read-only GGUF mappings. It must outlive its contexts.
 pub fn open_model(path string, options ModelOptions) !&Model {
-	g, mut mappings := read_model_files(path, options.max_model_bytes)!
+	g, mut mappings := read_model_files_with_options(path, options.max_model_bytes, MapOptions{
+		no_mmap: options.no_mmap
+		mlock:   options.mlock
+	})!
 	mut model := load_model(&g, options) or {
 		close_mappings(mut mappings)
 		return err
@@ -343,24 +348,31 @@ pub:
 	logits   []f32
 }
 
+// decode_step appends a single token and returns a borrowed scratch slice of
+// the output logits without per-token heap allocation. The returned slice is
+// valid until the next decode call on the same context.
+pub fn (mut context Context) decode_step(id int) ![]f32 {
+	if context.closed {
+		return error('context is closed')
+	}
+	if context.failed {
+		return error('reset the context after a failed decode')
+	}
+	if context.capacity - context.position < 1 {
+		return error('token chunk is empty or exceeds remaining context positions')
+	}
+	if id < 0 || id >= context.model.tokenizer.tokens.len {
+		return error('token ID ${id} is outside the model vocabulary')
+	}
+	context.begin_recurrent_chunk(1)
+	return context.decode_token_scratch(id, true, true)
+}
+
 // Append tokens and return the logits at the final position in the chunk.
 pub fn (mut context Context) decode(tokens []int) ![]f32 {
 	if tokens.len == 1 {
-		if context.closed {
-			return error('context is closed')
-		}
-		if context.failed {
-			return error('reset the context after a failed decode')
-		}
-		if context.capacity - context.position < 1 {
-			return error('token chunk is empty or exceeds remaining context positions')
-		}
-		id := tokens[0]
-		if id < 0 || id >= context.model.tokenizer.tokens.len {
-			return error('token ID ${id} is outside the model vocabulary')
-		}
-		context.begin_recurrent_chunk(1)
-		return context.decode_token(id, true, true)
+		logits := context.decode_step(tokens[0])!
+		return logits.clone()
 	}
 	outputs := context.decode_tokens(tokens, [], none)!
 	return outputs[0].logits
@@ -404,6 +416,63 @@ fn (mut context Context) decode_tokens(tokens []int, output_mask []bool, activat
 	}
 	context.begin_recurrent_chunk(tokens.len)
 	mut outputs := []BatchLogits{}
+	if tokens.len >= 2 && activations == none && context.model.supports_batched_prefill(context.backend)
+		&& isnil(context.cache.shared) && context.cache.cells.len == 0
+		&& context.cache.rollback.slots == 0 {
+		mut start := 0
+		for start < tokens.len {
+			end := if start + prefill_batch_tile <= tokens.len {
+				start + prefill_batch_tile
+			} else {
+				tokens.len
+			}
+			tile_len := end - start
+			mut entries := []BatchStepEntry{cap: tile_len}
+			base_pos := context.position
+			for offset in 0 .. tile_len {
+				idx := start + offset
+				final_token := idx + 1 == tokens.len
+				requested := if output_mask.len == 0 { final_token } else { output_mask[idx] }
+				pos := base_pos + offset
+				entries << BatchStepEntry{
+					token_id:    tokens[idx]
+					position:    pos
+					logical_pos: pos
+					context_cap: context.capacity
+					need_logits: requested
+					remember:    final_token
+					cache:       &context.cache
+				}
+			}
+			tile_logits := context.model.forward_batch_tile(entries, mut context.backend) or {
+				context.failed = true
+				return err
+			}
+			for offset in 0 .. tile_len {
+				entry := entries[offset]
+				if entry.remember {
+					logits := tile_logits[offset]
+					if context.last_logits.len != logits.len {
+						context.last_logits = logits.clone()
+					} else {
+						unsafe {
+							C.memcpy(context.last_logits.data, logits.data,
+								uint(logits.len) * sizeof(f32))
+						}
+					}
+				}
+				if entry.need_logits {
+					outputs << BatchLogits{
+						position: entry.position
+						logits:   tile_logits[offset]
+					}
+				}
+			}
+			context.position += tile_len
+			start = end
+		}
+		return outputs
+	}
 	for i, id in tokens {
 		final_token := i + 1 == tokens.len
 		requested := if output_mask.len == 0 { final_token } else { output_mask[i] }
@@ -419,7 +488,7 @@ fn (mut context Context) decode_tokens(tokens []int, output_mask []bool, activat
 	return outputs
 }
 
-fn (mut context Context) decode_token(id int, output bool, remember bool) ![]f32 {
+fn (mut context Context) decode_token_scratch(id int, output bool, remember bool) ![]f32 {
 	position := context.next_token_position()
 	if context.cache.rollback.slots > 0 {
 		context.cache.record_recurrent_before(position)
@@ -428,8 +497,8 @@ fn (mut context Context) decode_token(id int, output bool, remember bool) ![]f32
 		context.cache.cells << CacheCell{ position: position }
 		context.cache.next_position++
 	}
-	logits := context.model.forward(id, context.position, context.capacity, output || remember,
-		mut context.cache, mut context.backend,
+	logits := context.model.forward_scratch(id, context.position, context.capacity,
+		output || remember, mut context.cache, mut context.backend,
 		rope: mrope_text_position(position - context.rope_offset)
 	) or {
 		context.failed = true
@@ -449,6 +518,11 @@ fn (mut context Context) decode_token(id int, output bool, remember bool) ![]f32
 	}
 	context.position++
 	return logits
+}
+
+fn (mut context Context) decode_token(id int, output bool, remember bool) ![]f32 {
+	logits := context.decode_token_scratch(id, output, remember)!
+	return if output { logits.clone() } else { []f32{} }
 }
 
 // position returns the number of tokens currently stored in the context KV cache.

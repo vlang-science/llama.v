@@ -295,3 +295,144 @@ fn project_f32_into_pool(weights []f32, rows int, cols int, input []f32, mut out
 		project_f32_range(weights, cols, input, out_ptr, start, end)
 	})!
 }
+
+// project_f32_batch_range computes outputs[t, r] = sum_k weights[r, k] * inputs[t, k]
+// for r in [row_start, row_end) and t in [0, batch) using a 2-row x 4-token
+// register-blocked micro-kernel (13 live F32x8 registers, zero spills on AVX2)
+// that preserves the exact per-(row, token) summation order of project_f32_range.
+@[direct_array_access]
+fn project_f32_batch_range(weights []f32, rows int, cols int, inputs []f32, batch int, out_ptr &f32, row_start int, row_end int) {
+	wp := unsafe { &f32(weights.data) }
+	xp := unsafe { &f32(inputs.data) }
+	mut t := 0
+	for ; t + 4 <= batch; t += 4 {
+		x0 := unsafe { xp + t * cols }
+		x1 := unsafe { x0 + cols }
+		x2 := unsafe { x1 + cols }
+		x3 := unsafe { x2 + cols }
+		y0 := unsafe { out_ptr + t * rows }
+		y1 := unsafe { y0 + rows }
+		y2 := unsafe { y1 + rows }
+		y3 := unsafe { y2 + rows }
+		mut r := row_start
+		for ; r + 2 <= row_end; r += 2 {
+			w0 := unsafe { wp + r * cols }
+			w1 := unsafe { w0 + cols }
+			mut a00 := simd.splat_f32x8(0)
+			mut a01 := simd.splat_f32x8(0)
+			mut a02 := simd.splat_f32x8(0)
+			mut a03 := simd.splat_f32x8(0)
+			mut a10 := simd.splat_f32x8(0)
+			mut a11 := simd.splat_f32x8(0)
+			mut a12 := simd.splat_f32x8(0)
+			mut a13 := simd.splat_f32x8(0)
+			mut k := 0
+			for ; k + 8 <= cols; k += 8 {
+				unsafe {
+					x0v := load_f32x8_ptr(x0 + k)
+					x1v := load_f32x8_ptr(x1 + k)
+					x2v := load_f32x8_ptr(x2 + k)
+					x3v := load_f32x8_ptr(x3 + k)
+					w0v := load_f32x8_ptr(w0 + k)
+					a00 = a00 + w0v * x0v
+					a01 = a01 + w0v * x1v
+					a02 = a02 + w0v * x2v
+					a03 = a03 + w0v * x3v
+					w1v := load_f32x8_ptr(w1 + k)
+					a10 = a10 + w1v * x0v
+					a11 = a11 + w1v * x1v
+					a12 = a12 + w1v * x2v
+					a13 = a13 + w1v * x3v
+				}
+			}
+			mut s00 := a00.sum()
+			mut s01 := a01.sum()
+			mut s02 := a02.sum()
+			mut s03 := a03.sum()
+			mut s10 := a10.sum()
+			mut s11 := a11.sum()
+			mut s12 := a12.sum()
+			mut s13 := a13.sum()
+			for ; k < cols; k++ {
+				unsafe {
+					v0 := w0[k]
+					v1 := w1[k]
+					xv0 := x0[k]
+					xv1 := x1[k]
+					xv2 := x2[k]
+					xv3 := x3[k]
+					s00 += v0 * xv0
+					s01 += v0 * xv1
+					s02 += v0 * xv2
+					s03 += v0 * xv3
+					s10 += v1 * xv0
+					s11 += v1 * xv1
+					s12 += v1 * xv2
+					s13 += v1 * xv3
+				}
+			}
+			unsafe {
+				y0[r] = s00
+				y1[r] = s01
+				y2[r] = s02
+				y3[r] = s03
+				y0[r + 1] = s10
+				y1[r + 1] = s11
+				y2[r + 1] = s12
+				y3[r + 1] = s13
+			}
+		}
+		for ; r < row_end; r++ {
+			w0 := unsafe { wp + r * cols }
+			mut a00 := simd.splat_f32x8(0)
+			mut a01 := simd.splat_f32x8(0)
+			mut a02 := simd.splat_f32x8(0)
+			mut a03 := simd.splat_f32x8(0)
+			mut k := 0
+			for ; k + 8 <= cols; k += 8 {
+				unsafe {
+					w0v := load_f32x8_ptr(w0 + k)
+					a00 = a00 + w0v * load_f32x8_ptr(x0 + k)
+					a01 = a01 + w0v * load_f32x8_ptr(x1 + k)
+					a02 = a02 + w0v * load_f32x8_ptr(x2 + k)
+					a03 = a03 + w0v * load_f32x8_ptr(x3 + k)
+				}
+			}
+			mut s00 := a00.sum()
+			mut s01 := a01.sum()
+			mut s02 := a02.sum()
+			mut s03 := a03.sum()
+			for ; k < cols; k++ {
+				unsafe {
+					v0 := w0[k]
+					s00 += v0 * x0[k]
+					s01 += v0 * x1[k]
+					s02 += v0 * x2[k]
+					s03 += v0 * x3[k]
+				}
+			}
+			unsafe {
+				y0[r] = s00
+				y1[r] = s01
+				y2[r] = s02
+				y3[r] = s03
+			}
+		}
+	}
+	for ; t < batch; t++ {
+		xt := unsafe { inputs[t * cols..(t + 1) * cols] }
+		project_f32_range(weights, cols, xt, unsafe { out_ptr + t * rows }, row_start, row_end)
+	}
+}
+
+fn project_f32_batch_into_pool(weights []f32, rows int, cols int, inputs []f32, batch int, mut outputs []f32, pool &ProjectionPool, thread_limit int) ! {
+	out_ptr := unsafe { &f32(outputs.data) }
+	workers := projection_batch_workers_for(rows, cols, batch, thread_limit)
+	if workers <= 1 {
+		project_f32_batch_range(weights, rows, cols, inputs, batch, out_ptr, 0, rows)
+		return
+	}
+	project_row_stripes_with_pool(rows, workers, pool, fn [weights, rows, cols, inputs, batch, out_ptr] (start int, end int) {
+		project_f32_batch_range(weights, rows, cols, inputs, batch, out_ptr, start, end)
+	})!
+}

@@ -76,6 +76,8 @@ const usage = 'Usage: llama-v [cli|server|bench|embedding|tokenize] -m MODEL.ggu
       --host-weight-budget-mib N Decoded host weights (default: 768)
       --gpu-budget-mib N         GPU weights (default: 12288)
       --cache-budget-mib N       Attention and recurrent cache per context (default: 128)
+      --no-mmap         Read model files into RAM instead of memory-mapping
+      --mlock           Lock model pages in RAM (best-effort)
   -h, --help            Show usage'
 
 const automatic_tokens = -1
@@ -163,6 +165,8 @@ fn parse_options(args []string) !Options {
 			'--audio-stream' { opts.audio_stream = true }
 			'--no-display-prompt' { opts.no_display_prompt = true }
 			'--no-warmup' { opts.no_warmup = true }
+			'--no-mmap' { opts.engine.no_mmap = true }
+			'--mlock' { opts.engine.mlock = true }
 			'--single-turn', '-st', '--simple-io' {}
 			'-fa', '--flash-attn' {
 				if i + 1 < args.len && is_flash_attn_value(args[i + 1]) {
@@ -830,9 +834,9 @@ fn run(opts Options) ! {
 		} else {
 			sampler.accept(id)
 			if i + 1 < steps {
-				single_token[0] = id
-				logits = session.decode(single_token)!
+				logits = session.decode_step(id)!
 				if !isnil(draft) {
+					single_token[0] = id
 					draft.advance(single_token)!
 				}
 			}

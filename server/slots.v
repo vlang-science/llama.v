@@ -390,7 +390,6 @@ fn (mut s LlamaServer) run_generation(req GenerationRequest, on_piece fn (string
 	mut finish_reason := 'length'
 	mut stop_type := 'limit'
 	mut stopping_word := ''
-	mut single_token := [0]
 	pred_sw := time.new_stopwatch()
 
 	for step in 0 .. max_new {
@@ -423,8 +422,7 @@ fn (mut s LlamaServer) run_generation(req GenerationRequest, on_piece fn (string
 			stopping_word = matcher.word
 			// Decode this token if room exists so cache remains consistent up to stop.
 			if slot.ctx.position() < s.ctx_size {
-				single_token[0] = id
-				if _ := slot.ctx.decode(single_token) {
+				if _ := slot.ctx.decode_step(id) {
 					slot.cached_tokens << id
 				}
 			}
@@ -432,8 +430,7 @@ fn (mut s LlamaServer) run_generation(req GenerationRequest, on_piece fn (string
 		}
 		// Decode into the KV cache so multi-turn follow-ups reuse generated assistant tokens too.
 		if slot.ctx.position() < s.ctx_size {
-			single_token[0] = id
-			logits = slot.ctx.decode(single_token)!
+			logits = slot.ctx.decode_step(id)!
 			slot.cached_tokens << id
 		} else if step + 1 < max_new {
 			finish_reason = 'length'

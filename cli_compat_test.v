@@ -77,6 +77,8 @@ fn test_cli_llama_cpp_flag_aliases() ! {
 		'--single-turn',
 		'--simple-io',
 		'--no-warmup',
+		'--no-mmap',
+		'--mlock',
 		'-fa',
 		'on',
 		'--alias',
@@ -92,6 +94,8 @@ fn test_cli_llama_cpp_flag_aliases() ! {
 	assert (opts.engine.n_gpu_layers or { -1 }) == 0
 	assert opts.no_display_prompt
 	assert opts.no_warmup
+	assert opts.engine.no_mmap
+	assert opts.engine.mlock
 	assert opts.alias == 'my-model'
 	assert opts.embedding
 	assert opts.sampling.seed == none
