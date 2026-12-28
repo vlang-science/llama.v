@@ -694,6 +694,7 @@ fn run(opts Options) ! {
 	mut history := if use_ngram { prompt.clone() } else { []int{} }
 	mut verified_tokens := []int{}
 	mut verified_index := 0
+	mut single_token := [0]
 	for i in 0 .. steps {
 		if thinking && closing_index == -1 && i >= thinking_steps {
 			closing_index = 0
@@ -799,9 +800,10 @@ fn run(opts Options) ! {
 		} else {
 			sampler.accept(id)
 			if i + 1 < steps {
-				logits = session.decode([id])!
+				single_token[0] = id
+				logits = session.decode(single_token)!
 				if !isnil(draft) {
-					draft.advance([id])!
+					draft.advance(single_token)!
 				}
 			}
 		}

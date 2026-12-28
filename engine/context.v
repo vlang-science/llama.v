@@ -174,6 +174,23 @@ pub:
 
 // Append tokens and return the logits at the final position in the chunk.
 pub fn (mut context Context) decode(tokens []int) ![]f32 {
+	if tokens.len == 1 {
+		if context.closed {
+			return error('context is closed')
+		}
+		if context.failed {
+			return error('reset the context after a failed decode')
+		}
+		if context.capacity - context.position < 1 {
+			return error('token chunk is empty or exceeds remaining context positions')
+		}
+		id := tokens[0]
+		if id < 0 || id >= context.model.tokenizer.tokens.len {
+			return error('token ID ${id} is outside the model vocabulary')
+		}
+		context.begin_recurrent_chunk(1)
+		return context.decode_token(id, true, true)
+	}
 	outputs := context.decode_tokens(tokens, [], none)!
 	return outputs[0].logits
 }
@@ -248,7 +265,13 @@ fn (mut context Context) decode_token(id int, output bool, remember bool) ![]f32
 		return err
 	}
 	if remember {
-		context.last_logits = logits.clone()
+		if context.last_logits.len != logits.len {
+			context.last_logits = logits.clone()
+		} else {
+			unsafe {
+				C.memcpy(context.last_logits.data, logits.data, uint(logits.len) * sizeof(f32))
+			}
+		}
 	}
 	if context.cache.rollback.slot >= 0 && context.cache.rollback.slots > 0 {
 		context.cache.rollback.count = context.cache.rollback.slot + 1

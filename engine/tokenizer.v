@@ -255,6 +255,9 @@ fn (t &Tokenizer) piece(id int) string {
 			if bpe := t.bpe {
 				return bpe.decode(token)
 			}
+			if !token.contains(space_marker) {
+				return token
+			}
 			return token.replace(space_marker, ' ')
 		}
 	}

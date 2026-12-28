@@ -2,6 +2,7 @@ module engine
 
 import encoding.binary
 import math
+import simd
 
 fn test_simd_rms_norm_and_heads_match_scalar_across_tail_lengths() {
 	for n in [1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33] {
@@ -56,12 +57,11 @@ fn test_simd_softmax_silu_mul_and_apply_scales_match_scalar() {
 		}
 
 		mut gate := []f32{len: n, init: f32(index - 3) * 0.2}
-		act := []f32{len: n, init: f32(index % 5 + 1) * 0.15}
 		up := []f32{len: n, init: f32(index % 7 - 3) * 0.3}
-		gate_ref := []f32{len: n, init: gate[index] * act[index] * up[index]}
-		silu_mul_in_place(mut gate, act, up)
+		gate_ref := []f32{len: n, init: gate[index] * sigmoid(gate[index]) * up[index]}
+		silu_fused_mul_in_place(mut gate, up)
 		for i in 0 .. n {
-			assert math.abs(gate[i] - gate_ref[i]) < 1e-6
+			assert math.abs(gate[i] - gate_ref[i]) < 1e-5
 		}
 
 		mut out_uniform := []f32{len: n, init: f32(index + 1) * 0.5}
@@ -144,5 +144,89 @@ fn test_simd_q8_0_and_q4_0_projection_match_scalar() {
 			block += q4_block_bytes
 		}
 		assert math.abs(q4_simd[r] - sum) < 1e-4
+	}
+}
+
+fn test_simd_exp_accuracy_and_underflow() {
+	xs := [f32(-100.0), -87.0, -10.0, -1.5, -0.1, 0.0, 0.5, 10.0]
+	v := simd.load_f32x8_at(xs, 0)
+	got := simd_exp_f32x8(v).to_array()
+	assert got[0] == 0.0
+	for i in 1 .. 8 {
+		expected := f32(math.exp(f64(xs[i])))
+		rel := math.abs(got[i] - expected) / math.max(expected, f32(1e-30))
+		assert rel < 1e-6, 'exp(${xs[i]}): got ${got[i]}, expected ${expected}, rel ${rel}'
+	}
+	inf_v := simd.splat_f32x8(f32(math.inf(-1)))
+	inf_got := simd_exp_f32x8(inf_v).to_array()
+	for lane in inf_got {
+		assert lane == 0.0
+	}
+}
+
+fn test_simd_f32_matvec_4row_matches_scalar_across_shapes() ! {
+	for rows in [1, 2, 3, 4, 5, 7, 8, 9, 64] {
+		for cols in [1, 7, 8, 9, 15, 16, 17, 64] {
+			weights := []f32{len: rows * cols, init: f32((index * 13) % 29 - 14) * 0.125}
+			input := []f32{len: cols, init: f32((index * 7) % 19 - 9) * 0.25}
+			mut actual := []f32{len: rows}
+			project_f32_into(weights, rows, cols, input, mut actual)!
+			for r in 0 .. rows {
+				mut expected := f32(0)
+				for c in 0 .. cols {
+					expected += weights[r * cols + c] * input[c]
+				}
+				assert math.abs(actual[r] - expected) < 1e-4, 'shape ${rows}x${cols} row ${r}'
+			}
+		}
+	}
+}
+
+fn test_simd_q4_k_and_q6_k_projection_match_scalar() {
+	rows := 5
+	blocks := 2
+	cols := blocks * 256
+	input := []f32{len: cols, init: f32((index * 11) % 23 - 11) * 0.125}
+	for kind in [WeightKind.q4_k, .q6_k] {
+		stride := kind.block_bytes()
+		mut packed := []u8{len: rows * blocks * stride}
+		for b in 0 .. rows * blocks {
+			base := b * stride
+			if kind == .q6_k {
+				packed[base + 209] = 0x38
+			} else {
+				packed[base + 1] = 0x38
+				packed[base + 3] = 0x34
+			}
+			for j in 4 .. stride - 2 {
+				packed[base + j] = u8((b * 17 + j * 13) & 255)
+			}
+		}
+		mut actual := []f32{len: rows}
+		project_quantized_range(packed, kind, input, unsafe { &f32(actual.data) }, 0, rows)
+		mut expected := []f32{len: rows}
+		project_quant_blocks_range(packed, kind, input, unsafe { &f32(expected.data) }, 0, rows)
+		for r in 0 .. rows {
+			assert math.abs(actual[r] - expected[r]) < 1e-3, '${kind} row ${r}: got ${actual[r]}, expected ${expected[r]}'
+		}
+	}
+}
+
+fn test_pure_greedy_sampler_fast_path_and_candidates() ! {
+	mut sampler := new_sampler()!
+	logits := [f32(-1.0), 2.5, 2.5, -5.0]
+	id := sampler.sample(logits)!
+	assert id == 1
+	cands := sampler.candidates()
+	assert cands.len == 4
+	assert cands[1].probability == 1 && cands[0].probability == 0 && cands[2].probability == 0
+	if _ := sampler.sample([f32(math.inf(-1)), f32(math.inf(-1))]) {
+		assert false, 'all-masked greedy logits should fail'
+	}
+	if _ := sampler.sample([f32(1.0), f32(math.nan())]) {
+		assert false, 'NaN greedy logits should fail'
+	}
+	if _ := sampler.sample([f32(1.0), f32(math.inf(1))]) {
+		assert false, '+Inf greedy logits should fail'
 	}
 }

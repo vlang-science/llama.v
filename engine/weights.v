@@ -155,19 +155,30 @@ fn (w &WeightMatrix) check_input(input []f32) ! {
 }
 
 fn (w &WeightMatrix) row(index int) []f32 {
-	if !w.kind.is_quantized() {
-		offset := index * w.cols
-		return w.dense.data.data[offset..offset + w.cols].clone()
-	}
-	stride := w.cols / w.kind.block_elements() * w.kind.block_bytes()
-	offset := index * stride
 	mut out := []f32{len: w.cols}
-	decode_weights(w.packed[offset..offset + stride], w.kind, mut out)
+	w.row_into(index, mut out)
 	return out
 }
 
 @[direct_array_access]
+fn (w &WeightMatrix) row_into(index int, mut out []f32) {
+	if !w.kind.is_quantized() {
+		offset := index * w.cols
+		unsafe {
+			C.memcpy(out.data, &f32(w.dense.data.data.data) + offset, uint(w.cols) * sizeof(f32))
+		}
+		return
+	}
+	stride := w.cols / w.kind.block_elements() * w.kind.block_bytes()
+	offset := index * stride
+	decode_weights(w.packed[offset..offset + stride], w.kind, mut out)
+}
+
+@[direct_array_access]
 fn (w &WeightMatrix) apply_scales(mut output []f32) {
+	if w.scales.len == 0 {
+		return
+	}
 	if w.scales.len == 1 {
 		scale := w.scales[0]
 		s_v := simd.splat_f32x8(scale)
