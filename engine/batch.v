@@ -152,6 +152,81 @@ pub fn (mut batch BatchContext) decode(tokens []BatchToken) ![]SequenceLogits {
 		sequence.begin_recurrent_chunk(count)
 	}
 	mut outputs := []SequenceLogits{}
+	if tokens.len >= 2 && isnil(batch.shared) && batch.model.supports_batched_prefill(batch.backend) {
+		mut can_batch := true
+		for id, _ in pending {
+			seq := batch.sequence(id)!
+			if seq.cache.cells.len > 0 || seq.cache.rollback.slots > 0 {
+				can_batch = false
+				break
+			}
+		}
+		if can_batch {
+			mut start := 0
+			for start < tokens.len {
+				end := if start + prefill_batch_tile <= tokens.len {
+					start + prefill_batch_tile
+				} else {
+					tokens.len
+				}
+				tile_len := end - start
+				mut entries := []BatchStepEntry{cap: tile_len}
+				mut tile_seqs := []&Context{cap: tile_len}
+				mut seq_offsets := map[int]int{}
+				for offset in 0 .. tile_len {
+					tok := tokens[start + offset]
+					mut seq := batch.sequence(tok.sequence_id)!
+					cur_off := seq_offsets[tok.sequence_id]
+					seq_offsets[tok.sequence_id] = cur_off + 1
+					pos := seq.position + cur_off
+					pending[tok.sequence_id]--
+					entries << BatchStepEntry{
+						token_id:    tok.token_id
+						position:    pos
+						logical_pos: pos
+						context_cap: seq.capacity
+						need_logits: tok.output
+						remember:    pending[tok.sequence_id] == 0
+						cache:       &seq.cache
+					}
+					tile_seqs << seq
+				}
+				tile_logits := batch.model.forward_batch_tile(entries, mut batch.backend) or {
+					for mut seq in tile_seqs {
+						seq.failed = true
+					}
+					return err
+				}
+				for offset in 0 .. tile_len {
+					tok := tokens[start + offset]
+					entry := entries[offset]
+					mut seq := tile_seqs[offset]
+					if entry.remember {
+						logits := tile_logits[offset]
+						if seq.last_logits.len != logits.len {
+							seq.last_logits = logits.clone()
+						} else {
+							unsafe {
+								C.memcpy(seq.last_logits.data, logits.data,
+									uint(logits.len) * sizeof(f32))
+							}
+						}
+					}
+					if tok.output {
+						outputs << SequenceLogits{
+							sequence_id: tok.sequence_id
+							position:    entry.position
+							logits:      tile_logits[offset]
+							shared_with: tok.shared_with.clone()
+						}
+					}
+					seq.position++
+				}
+				start = end
+			}
+			return outputs
+		}
+	}
 	for token in tokens {
 		mut sequence := batch.sequence(token.sequence_id)!
 		position := sequence.next_token_position()

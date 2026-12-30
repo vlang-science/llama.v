@@ -196,6 +196,42 @@ fn test_model_rejects_conflicting_kv_formats_and_compact_batch_contexts() ! {
 	}
 }
 
+fn test_compact_prefill_across_tiles_and_prefix_reuse() ! {
+	path := os.join_path(@VMODROOT, 'models', 'stories260K.gguf')
+	tokens := []int{len: prefill_batch_tile + 5, init: 1 + index % 19}
+	for kind in [GpuKvType.fp16, .q8_0] {
+		mut model := open_model(path, host_kv_type: kind, threads: 2)!
+		defer { model.close() or { panic(err) } }
+		mut batched := model.new_context(tokens.len + 1)!
+		defer { batched.close() }
+		mut serial := model.new_context(tokens.len + 1)!
+		defer { serial.close() }
+		assert model.supports_batched_prefill(batched.backend)
+		batched.decode(tokens)!
+		assert batched.cache.keys.len == 0 && batched.cache.values.len == 0
+		assert batched.cache.packed.len > 0
+		// Replace the suffix across the tile boundary, then append one token
+		// through the same scratch-based decode path used by the CLI.
+		keep := prefill_batch_tile - 1
+		batched.truncate_prefix(keep)!
+		suffix := [20, 21, 22]
+		batched.decode(suffix)!
+		for token in tokens[..keep] {
+			serial.decode_step(token)!
+		}
+		for token in suffix {
+			serial.decode_step(token)!
+		}
+		got := batched.decode_step(23)!
+		expected := serial.decode_step(23)!
+		assert batched.position() == serial.position()
+		assert got.len == model.vocab_size()
+		for i, value in got {
+			assert math.abs(value - expected[i]) < 1e-4
+		}
+	}
+}
+
 fn test_compact_kv_budget_includes_rollback_and_tail_padding() ! {
 	c := Config{
 		context:   64

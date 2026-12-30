@@ -6,7 +6,8 @@ import math
 import os
 import strconv
 
-const usage = 'Usage: llama-v -m MODEL.gguf [options]
+const usage = 'Usage: llama-v [cli|server|bench|embedding|tokenize] -m MODEL.gguf [options]
+   or: llama-cli / llama-server / llama-bench / llama-embedding / llama-tokenize [options]
 
   -m, --model PATH       Little-endian GGUF v2/v3 model or its first shard
   -p, --prompt TEXT      Text to continue (default: empty)
@@ -18,14 +19,18 @@ const usage = 'Usage: llama-v -m MODEL.gguf [options]
       --video-fps FPS    Sample video at this rate (default: 4, non-positive: source rate)
       --video-timestamp-interval-ms N  Timestamp interval (default: 5000, non-positive: disabled)
       --video-ffmpeg-bin-dir DIR       Find ffmpeg and ffprobe in this directory
-  -n, --n-predict N|auto Maximum new tokens (default: 32), or generate to EOS
+  -n, --n-predict N|auto|-1 Maximum new tokens (default: 32), or generate to EOS
   -c, --ctx-size N       Context size in tokens (default: model maximum)
+  -t, --threads N        CPU worker threads (default: auto)
       --auto            Same as -n auto, bounded by context and cache size
+      --no-display-prompt Omit the input prompt from stdout
+      --single-turn, --simple-io, --no-warmup, -fa/--flash-attn  llama.cpp CLI aliases
+      --server          Start the OpenAI and native llama.cpp HTTP/SSE server
       --thinking        Start a Qwen3-family thinking turn from a question
       --until-answer    Bound Qwen3-family thinking and continue the answer (default: auto)
       --temp T          Sampling temperature (default: 0, greedy)
-      --seed N          Sampling seed (default: random)
-      --embedding       Return embeddings as a JSON array
+      --seed N          Sampling seed (default: random, -1 for random)
+      --embedding, --embeddings Return embeddings as a JSON array
       --pooling MODE    Use none, mean, cls, or last (default: model setting)
       --embd-normalize N Use -1 for raw values, 0 for max scaling, or a positive p-norm (default: 2)
 ' + sampler_usage + '
@@ -38,7 +43,7 @@ const usage = 'Usage: llama-v -m MODEL.gguf [options]
       --grammar-trigger-word TEXT  Apply the grammar from this literal text
       --backend NAME    Use cpu (default), vulkan, cuda, metal, or opencl for matrix-vector products
       --gpu             Use the first compiled GPU backend in the order Vulkan, CUDA, Metal, OpenCL
-      --n-gpu-layers N  Offload projections in the last N blocks (0 = CPU, auto = fit device memory)
+ -ngl, --n-gpu-layers N Offload projections in the last N blocks (0 = CPU, auto = fit device memory)
       --gpu-experts IDS  MoE placement per GPU layer (auto, dynamic, or IDs such as 0,3,7)
       --gpu-attention    Run causal attention with a persistent GPU KV cache
       --host-kv-type TYPE Host KV storage (f32, f16 or q8_0, default f32)
@@ -72,6 +77,8 @@ const usage = 'Usage: llama-v -m MODEL.gguf [options]
       --host-weight-budget-mib N Decoded host weights (default: 768)
       --gpu-budget-mib N         GPU weights (default: 12288)
       --cache-budget-mib N       Attention and recurrent cache per context (default: 128)
+      --no-mmap         Read model files into RAM instead of memory-mapping
+      --mlock           Lock model pages in RAM (best-effort)
   -h, --help            Show usage'
 
 const automatic_tokens = -1
@@ -83,40 +90,43 @@ struct AdapterFile {
 
 struct Options {
 mut:
-	model          string
-	prompt         string
-	mmproj         string
-	media          []MediaFile
-	video_options  CliVideoOptions
-	audio_stream   bool
-	predict        ?int
-	context        int
-	sampling       engine.SamplerOptions
-	engine         engine.ModelOptions
-	help           bool
-	thinking       bool
-	until_answer   bool
-	grammar        ?string
-	grammar_file   ?string
-	schema         ?string
-	schema_file    ?string
-	grammar_root   string = 'root'
-	triggers       engine.GrammarOptions
-	embedding      bool
-	embed_options  engine.EmbeddingOptions = engine.EmbeddingOptions{ normalization: 2 }
-	lora_files     []AdapterFile
-	control_files  []engine.ControlVectorSource
-	control_range  engine.ControlVectorOptions
-	draft_model    string
-	draft_options  engine.DraftModelOptions
-	spec_types     []string
-	ngram_options  engine.NgramDraftOptions
-	ngram_k        engine.NgramMapOptions = engine.NgramMapOptions{ key_only: true }
-	ngram_k4v      engine.NgramMapOptions
-	ngram_mod      engine.NgramModOptions
-	lookup_static  string
-	lookup_dynamic string
-	dry_breakers   ?[]string
+	model             string
+	prompt            string
+	alias             string
+	mmproj            string
+	media             []MediaFile
+	video_options     CliVideoOptions
+	audio_stream      bool
+	predict           ?int
+	context           int
+	sampling          engine.SamplerOptions
+	engine            engine.ModelOptions
+	help              bool
+	thinking          bool
+	until_answer      bool
+	no_display_prompt bool
+	no_warmup         bool
+	grammar           ?string
+	grammar_file      ?string
+	schema            ?string
+	schema_file       ?string
+	grammar_root      string = 'root'
+	triggers          engine.GrammarOptions
+	embedding         bool
+	embed_options     engine.EmbeddingOptions = engine.EmbeddingOptions{ normalization: 2 }
+	lora_files        []AdapterFile
+	control_files     []engine.ControlVectorSource
+	control_range     engine.ControlVectorOptions
+	draft_model       string
+	draft_options     engine.DraftModelOptions
+	spec_types        []string
+	ngram_options     engine.NgramDraftOptions
+	ngram_k           engine.NgramMapOptions = engine.NgramMapOptions{ key_only: true }
+	ngram_k4v         engine.NgramMapOptions
+	ngram_mod         engine.NgramModOptions
+	lookup_static     string
+	lookup_dynamic    string
+	dry_breakers      ?[]string
 }
 
 interface HistoryDrafter {
@@ -155,6 +165,16 @@ fn parse_options(args []string) !Options {
 			'--until-answer' { opts.until_answer = true }
 			'--embedding', '--embeddings' { opts.embedding = true }
 			'--audio-stream' { opts.audio_stream = true }
+			'--no-display-prompt' { opts.no_display_prompt = true }
+			'--no-warmup' { opts.no_warmup = true }
+			'--no-mmap' { opts.engine.no_mmap = true }
+			'--mlock' { opts.engine.mlock = true }
+			'--single-turn', '-st', '--simple-io' {}
+			'-fa', '--flash-attn' {
+				if i + 1 < args.len && is_flash_attn_value(args[i + 1]) {
+					i++
+				}
+			}
 			'--control-vector-layer-range' {
 				if i + 2 >= args.len {
 					return error('${arg} requires START and END')
@@ -167,11 +187,12 @@ fn parse_options(args []string) !Options {
 				}
 				i += 2
 			}
-			'-m', '--model', '-p', '--prompt', '--mmproj', '--image', '--audio', '--video',
+			'-m', '--model', '-a', '--alias', '-p', '--prompt', '--mmproj', '--image', '--audio',
+			'--video',
 			'--video-fps', '--video-timestamp-interval-ms', '--video-ffmpeg-bin-dir', '-n',
 			'--n-predict',
 			'-c',
-			'--ctx-size', '--temp',
+			'--ctx-size', '-t', '--threads', '--temp',
 			'--seed', '--top-k', '--top-p', '--min-p', '--min-keep', '--typical', '--typical-p',
 			'--top-n-sigma', '--top-nsigma', '--xtc-probability', '--xtc-threshold',
 			'--dynatemp-range',
@@ -186,7 +207,8 @@ fn parse_options(args []string) !Options {
 			'-j', '--json-schema', '-jf', '--json-schema-file',
 			'--pooling', '--embd-normalize', '--lora', '--lora-scaled', '--control-vector',
 			'--control-vector-scaled',
-			'--backend', '--n-gpu-layers', '--gpu-experts', '--host-kv-type', '--gpu-kv-type',
+			'--backend', '-ngl', '--n-gpu-layers', '--gpu-experts', '--host-kv-type',
+			'--gpu-kv-type',
 			'--model-draft', '-md',
 			'--spec-draft-model',
 			'--spec-draft-n-max',
@@ -207,6 +229,7 @@ fn parse_options(args []string) !Options {
 				value := args[i]
 				match arg {
 					'-m', '--model' { opts.model = value }
+					'-a', '--alias' { opts.alias = value }
 					'-p', '--prompt' { opts.prompt = value }
 					'--mmproj' { opts.mmproj = value }
 					'--image' { opts.media << MediaFile{ kind: .image, path: value } }
@@ -224,7 +247,7 @@ fn parse_options(args []string) !Options {
 					}
 					'--video-ffmpeg-bin-dir' { opts.video_options.bin_dir = value }
 					'-n', '--n-predict' {
-						opts.predict = if value == 'auto' {
+						opts.predict = if value == 'auto' || value == '-1' {
 							automatic_tokens
 						} else {
 							int(strconv.parse_uint(value, 10, 31)!)
@@ -235,6 +258,13 @@ fn parse_options(args []string) !Options {
 						if opts.context == 0 {
 							return error('${arg} must be positive')
 						}
+					}
+					'-t', '--threads' {
+						t := int(strconv.parse_uint(value, 10, 31)!)
+						if t == 0 {
+							return error('${arg} must be positive')
+						}
+						opts.engine.threads = t
 					}
 					'--backend' {
 						opts.engine.backend = engine.parse_backend(value)!
@@ -261,7 +291,7 @@ fn parse_options(args []string) !Options {
 							opts.engine.gpu_experts = parse_gpu_experts(value)!
 						}
 					}
-					'--n-gpu-layers' {
+					'-ngl', '--n-gpu-layers' {
 						opts.engine.n_gpu_layers = parse_gpu_layers(value)!
 					}
 					'--model-draft', '-md', '--spec-draft-model' { opts.draft_model = value }
@@ -599,7 +629,9 @@ fn run(opts Options) ! {
 	}
 	closing := if opts.until_answer { thinking_closure(mut model, steps)! } else { []int{} }
 	if steps == 0 {
-		println(prompt_text)
+		if !opts.no_display_prompt {
+			println(prompt_text)
+		}
 		if automatic {
 			eprintln('llama-v: generation reached the context limit (${context} tokens)')
 		}
@@ -698,12 +730,15 @@ fn run(opts Options) ! {
 		)!
 		history_drafters << lookup_cache
 	}
-	print(prompt_text)
-	flush_stdout()
+	if !opts.no_display_prompt {
+		print(prompt_text)
+		flush_stdout()
+	}
 	use_ngram := simple_ngram || history_drafters.len > 0
 	mut history := if use_ngram { prompt.clone() } else { []int{} }
 	mut verified_tokens := []int{}
 	mut verified_index := 0
+	mut single_token := [0]
 	for i in 0 .. steps {
 		if thinking && closing_index == -1 && i >= thinking_steps {
 			closing_index = 0
@@ -809,9 +844,10 @@ fn run(opts Options) ! {
 		} else {
 			sampler.accept(id)
 			if i + 1 < steps {
-				logits = session.decode([id])!
+				logits = session.decode_step(id)!
 				if !isnil(draft) {
-					draft.advance([id])!
+					single_token[0] = id
+					draft.advance(single_token)!
 				}
 			}
 		}
@@ -833,7 +869,49 @@ fn run(opts Options) ! {
 }
 
 fn main() {
-	opts := parse_options(os.args[1..]) or {
+	mode, raw_args := detect_cli_mode(os.args[0], os.args[1..])
+	match mode {
+		.server {
+			run_server_cli(raw_args) or {
+				eprintln('llama-server: ${err}\n${server_usage}')
+				exit(2)
+			}
+			return
+		}
+		.bench {
+			run_bench_cli(raw_args) or {
+				eprintln('llama-bench: ${err}\n${bench_usage}')
+				exit(2)
+			}
+			return
+		}
+		.tokenize {
+			run_tokenize_cli(raw_args) or {
+				eprintln('llama-tokenize: ${err}\n${tokenize_usage}')
+				exit(2)
+			}
+			return
+		}
+		.embedding {
+			mut emb_args := ['--embedding']
+			emb_args << raw_args
+			opts := parse_options(emb_args) or {
+				eprintln('llama-embedding: ${err}\n${usage}')
+				exit(2)
+			}
+			if opts.help {
+				println(usage)
+				return
+			}
+			run(opts) or {
+				eprintln('llama-embedding: ${err}')
+				exit(1)
+			}
+			return
+		}
+		.cli {}
+	}
+	opts := parse_options(raw_args) or {
 		eprintln('llama-v: ${err}\n${usage}')
 		exit(2)
 	}

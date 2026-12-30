@@ -42,6 +42,13 @@ fn (cache &KvCache) packed_offset(base int, row int, c Config) int {
 	return cache.packed_offsets[base] + row * c.kv_heads * cache.kv_type.head_words(c.head_size)
 }
 
+// Reserve space after the active scores for a single unpacked KV head.
+// Both prefill and decode reuse this workspace across layers.
+@[inline]
+fn (kind GpuKvType) score_buffer_len(positions int, head_size int) int {
+	return if kind == .fp32 { positions } else { positions + head_size }
+}
+
 // The attention loop specializes on the row type. F32 keeps its original
 // slices. Compact storage reuses a single F32 head for dot and axpy.
 struct DenseKvRows {

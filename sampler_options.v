@@ -39,7 +39,9 @@ fn parse_sampler_order(value string) ![]engine.SamplerStage {
 fn parse_sampler_option(mut opts Options, flag string, value string) ! {
 	match flag {
 		'--seed' {
-			opts.sampling.seed = u32(strconv.parse_uint(value, 10, 32)!)
+			if value != '-1' {
+				opts.sampling.seed = u32(strconv.parse_uint(value, 10, 32)!)
+			}
 		}
 		'--top-k', '--min-keep', '--repeat-last-n', '--mirostat' {
 			count := int(strconv.parse_int(value, 10, 32)!)

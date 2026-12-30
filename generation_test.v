@@ -163,6 +163,9 @@ fn test_host_kv_options() ! {
 	hybrid := parse_options(['-m', 'm', '--gpu-attention', '--n-gpu-layers', 'auto', '--host-kv-type',
 		'f16'])!
 	assert hybrid.engine.host_kv_type == .fp16
+	alias := parse_options(['-m', 'm', '-ngl', '2', '--host-kv-type', 'q8_0', '--gpu-attention'])!
+	assert alias.engine.n_gpu_layers? == 2
+	assert alias.engine.host_kv_type == .q8_0
 	for flags in [['--host-kv-type', 'q4_0'], ['--host-kv-type', 'f32', '--host-kv-type', 'f16'],
 		['--host-kv-type', 'q8_0', '--gpu-kv-type', 'f16', '--gpu-attention', '--n-gpu-layers',
 			'1']] {

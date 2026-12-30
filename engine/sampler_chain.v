@@ -65,10 +65,14 @@ pub struct Sampler {
 	seed                u32
 	dry_breakers        map[int][][]int
 	dry_single_breakers map[int]bool
+	pure_greedy         bool
 mut:
 	candidates            []SampleCandidate
 	has_sample            bool
 	sorted                bool
+	greedy_lazy           bool
+	greedy_best           int
+	greedy_logits         []f32
 	history               []int
 	oldest                int
 	counts                map[int]int
@@ -165,6 +169,14 @@ pub fn new_sampler(options SamplerOptions) !&Sampler {
 			}
 		}
 	}
+	pure_greedy := options.temperature == 0 && options.dynamic_range == 0 && options.mirostat == 0
+		&& options.logit_bias.len == 0 && options.top_n_sigma <= 0 && options.top_k <= 0
+		&& options.top_p >= 1 && options.min_p <= 0 && options.typical_p >= 1
+		&& options.xtc_probability <= 0 && !cfg.enabled()
+		&& !(options.repeat_last_n > 0 && (options.repeat_penalty != 1
+			|| options.frequency_penalty != 0 || options.presence_penalty != 0))
+		&& .infill !in stages && .adaptive_p !in stages && stages.len > 0
+		&& stages[stages.len - 1] == .temperature
 	mut sampler := &Sampler{
 		options:             SamplerOptions{
 			...options
@@ -175,6 +187,7 @@ pub fn new_sampler(options SamplerOptions) !&Sampler {
 		seed:                seed
 		dry_breakers:        dry_breakers
 		dry_single_breakers: dry_single_breakers
+		pure_greedy:         pure_greedy
 	}
 	sampler.reset()
 	return sampler
@@ -187,6 +200,8 @@ fn finite_logit(value f32) bool {
 // reset rewinds the RNGs and clears accepted token history.
 pub fn (mut sampler Sampler) reset() {
 	sampler.has_sample = false
+	sampler.greedy_lazy = false
+	sampler.greedy_logits = []f32{}
 	sampler.candidates.clear()
 	sampler.history.clear()
 	sampler.dry_history.clear()
@@ -234,19 +249,65 @@ pub fn (sampler &Sampler) candidates() []SampleCandidate {
 	if !sampler.has_sample {
 		return []
 	}
+	if sampler.greedy_lazy {
+		mut out := []SampleCandidate{len: sampler.greedy_logits.len}
+		for i, logit in sampler.greedy_logits {
+			out[i] = SampleCandidate{
+				id:          i
+				logit:       logit
+				probability: if i == sampler.greedy_best { f32(1) } else { f32(0) }
+			}
+		}
+		return out
+	}
 	return sampler.candidates.clone()
+}
+
+@[direct_array_access]
+fn sample_greedy_fast(logits []f32) !int {
+	mut best := 0
+	mut best_logit := logits[0]
+	if math.is_nan(best_logit) || math.is_inf(best_logit, 1) {
+		return error('inference produced non-finite logits')
+	}
+	for i := 1; i < logits.len; i++ {
+		v := logits[i]
+		if v > best_logit {
+			if math.is_inf(v, 1) {
+				return error('inference produced non-finite logits')
+			}
+			best_logit = v
+			best = i
+		} else if v != v {
+			return error('inference produced non-finite logits')
+		}
+	}
+	if !finite_logit(best_logit) {
+		return error('sampler has no unmasked candidates')
+	}
+	return best
 }
 
 // sample applies the configured stages and selects a token. Call accept for tokens
 // that enter the sequence, including any tokens supplied by a caller or constraint.
 pub fn (mut sampler Sampler) sample(logits []f32) !int {
 	sampler.has_sample = false
+	sampler.greedy_lazy = false
 	sampler.adaptive_pending = -1
-	sampler.candidates.clear()
-	sampler.sorted = false
 	if logits.len == 0 {
+		sampler.candidates.clear()
 		return error('cannot sample an empty vocabulary')
 	}
+	if sampler.pure_greedy {
+		best := sample_greedy_fast(logits)!
+		sampler.greedy_best = best
+		sampler.greedy_logits = logits
+		sampler.greedy_lazy = true
+		sampler.has_sample = true
+		return best
+	}
+	sampler.candidates.clear()
+	sampler.sorted = false
 	for id, logit in logits {
 		if math.is_nan(logit) || math.is_inf(logit, 1) {
 			return error('inference produced non-finite logits')

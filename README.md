@@ -73,6 +73,47 @@ The `--json-schema` and `--json-schema-file` options convert a JSON Schema to GB
 
 For Qwen3-family models, `--thinking` formats a plain question as a thinking turn. `--until-answer` enables thinking, reserves room for the answer, and defaults to automatic generation. [Qwen3.5 example](models/README.md#download-and-run)
 
+## 1:1 `llama.cpp` Drop-In Replacement
+
+`llama-v` dispatches automatically by `argv[0]` basename or explicit subcommand (`cli`, `server`, `bench`, `embedding`, `tokenize`), allowing tools such as OpenWebUI, LangChain, Continue, Aider, Cline, OpenCode, and `llama-bench` scripts to swap `llama-v` in place of `llama.cpp` with zero external dependencies.
+
+Create the standard drop-in symlinks in one step:
+
+```sh
+make compat-bins
+# Creates: llama-cli, llama-server, llama-bench, llama-embedding, llama-tokenize -> llama-v
+```
+
+### `llama-server` (OpenAI + Native `llama.cpp` HTTP/SSE + Prefix KV Cache)
+
+```sh
+./llama-server -m models/stories260K.gguf --host 127.0.0.1 --port 8080 \
+  --alias stories-260k -c 512 -np 2 --api-key "$LLAMA_API_KEY" --metrics --slots
+```
+
+Supported endpoints:
+
+- OpenAI-compatible: `POST /v1/chat/completions` (JSON + SSE `stream: true` + `response_format` JSON Schema to GBNF), `POST /v1/completions` (JSON + SSE), `POST /v1/embeddings` (single string or batch array), `GET /v1/models`
+- Native `llama.cpp`: `POST /completion` (JSON + SSE with `cache_prompt`, `stop`, `grammar`, `timings`), `POST /tokenize`, `POST /detokenize`, `GET /health`, `GET /props`, `GET /slots`, `GET /metrics` (Prometheus text format)
+- Shared Prefix KV Cache (`cache_prompt: true` by default): automatically detects the longest common prefix across sequential and multi-turn requests, truncates the slot KV cache in O(1), and evaluates only the new suffix tokens (reported in `timings.cache_n` and `llamacpp_kv_prefix_cache_tokens_saved_total`).
+- Security: `--api-key` is wrapped in `x.secret.Secret` (redacted in logs and never exposed by `/props`) and verified with `crypto.subtle.constant_time_compare`.
+
+```sh
+curl -s http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer $LLAMA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"stories-260k","messages":[{"role":"user","content":"Once upon a time"}],"max_tokens":16,"temperature":0}'
+```
+
+### `llama-cli`, `llama-bench`, `llama-embedding`, and `llama-tokenize`
+
+```sh
+./llama-cli -m models/stories260K.gguf -p 'Once upon a time' -n 32 -t 4 -ngl 0 --no-display-prompt
+./llama-bench -m models/stories260K.gguf -p 32,64 -n 64,128 -r 3 -t 1 -o md
+./llama-embedding -m models/stories260K.gguf -p 'Once upon a time' --pooling mean
+./llama-tokenize -m models/stories260K.gguf -p 'Once upon a time' --ids
+```
+
 ## Image prompts
 
 TinyGemma3, Qwen3-VL-2B and EmbeddingGemma 2 accept image prompts through `--mmproj` and `--image`. Repeat
@@ -309,7 +350,7 @@ For Qwen3.5 and LFM2, set `recurrent_rollback_slots` when creating a context to 
 - Little-endian GGUF v2 and v3 with `llama`, `qwen2`, `qwen3`, `qwen3moe`, text-only `qwen35` and `qwen35moe`, `qwen3vl` for Qwen3-VL and Qwen3-ASR, `gemma`, `gemma2`, `gemma3`, dense and routed `gemma4` text layers, `gemma-embedding`, `gemma-embedding2`, `gpt2`, `phi3`, `bitnet`, or dense causal `lfm2` layers. For a split model, pass the first `*-00001-of-*.gguf` file to `-m` and keep the remaining shards in the same directory. Qwen3.5 alternates gated full attention with Gated DeltaNet. The CPU updates its recurrent state, and the selected backend runs its projections.
 - GGUF loading validates the storage layouts of all 36 tensor types in the pinned reference. Q4_1 and Q5_1 projections use Q8_1 activations. [Tensor and projection checks](docs/engine-parity.md#auxiliary-gguf-tensors-and-q8_1-projections)
 - F32, F16, BF16, F8_E4M3, Q1_0, Q2_0, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, TQ1_0, TQ2_0, MXFP4, and NVFP4 weights. F16, BF16, and F8_E4M3 weights are expanded to F32. The CPU reads packed matrices from the memory-mapped GGUF. Vulkan, CUDA, Metal, and OpenCL upload the packed blocks and decode them during projection. [Weight format verification](docs/engine-parity.md#k-quants-and-iq4)
-- The defaults are 12 GiB for the total mapped GGUF size, 768 MiB for decoded host weights, 12 GiB for GPU weights, and 128 MiB for the KV cache and recurrent state per context. Override them in MiB with `--model-budget-mib`, `--host-weight-budget-mib`, `--gpu-budget-mib`, and `--cache-budget-mib`, or set the byte limits in V `engine.ModelOptions`. Start Qwen3.5 with `-c 256` for short prompts.
+- The defaults are 12 GiB for the total mapped GGUF size, 768 MiB for decoded host weights, 12 GiB for GPU weights, and 128 MiB for the KV cache and recurrent state per context. Override them in MiB with `--model-budget-mib`, `--host-weight-budget-mib`, `--gpu-budget-mib`, and `--cache-budget-mib`, or set the byte limits in V `engine.ModelOptions`. Pass `--no-mmap` to read GGUF shards into RAM instead of memory-mapping, and `--mlock` to lock model pages in RAM (best-effort). Start Qwen3.5 with `-c 256` for short prompts.
 - Qwen3.5 0.8B, 2B, 4B, and 9B text models, Qwen3 0.6B, and DeepSeek-R1-Distill-Qwen 1.5B were tested on CPU and on Apple M4 with Vulkan. [Model downloads and examples](models/README.md)
 - CPU and Apple M4 GPU outputs were checked against llama.cpp for `stories260K`, four variants of `stories15M`, and Q8_0 builds of `stories42M`, `SmolLM2-135M`, and `SmolLM2-135M-Instruct`.
 - Llama 3.2 1B Instruct Q4_0 was tested on CPU and Apple M4 Vulkan. [Model download and example](models/README.md#download-and-run)

@@ -1,7 +1,6 @@
 module engine
 
 import math
-import simd
 import vsl.float.float32
 
 type FeedForward = DenseFfn | GeluFfn | Gemma4Moe | MoeFfn | UngatedFfn
@@ -85,9 +84,7 @@ fn (ffn &DenseFfn) project(input []f32, mut backend Projector) ![]f32 {
 			gate[i] = gelu_with_half_rounding(value) * up[i]
 		}
 	} else {
-		mut activated := []f32{len: gate.len}
-		float32.sigmoid_unitary_to(mut activated, gate)
-		silu_mul_in_place(mut gate, activated, up)
+		silu_fused_mul_in_place(mut gate, up)
 	}
 	if ffn.sub_norm.len > 0 {
 		gate = rms_norm(gate, ffn.sub_norm, ffn.sub_norm_eps, round_variance: true)
@@ -96,17 +93,54 @@ fn (ffn &DenseFfn) project(input []f32, mut backend Projector) ![]f32 {
 }
 
 @[direct_array_access]
-fn silu_mul_in_place(mut gate []f32, activated []f32, up []f32) {
-	mut i := 0
-	for ; i + 8 <= gate.len; i += 8 {
-		g := simd.load_f32x8_at(gate, i)
-		a := simd.load_f32x8_at(activated, i)
-		u := simd.load_f32x8_at(up, i)
-		(g * a * u).store_at(mut gate, i)
+fn (ffn &DenseFfn) project_into(input []f32, mut backend ProjectorHandle, mut out []f32) ! {
+	width := ffn.down.cols
+	if isnil(ffn.gate) {
+		ensure_f32_buf(mut backend.scratch.up, 2 * width)
+		mut fused := unsafe { backend.scratch.up }
+		backend.project_into(ffn.up, input, mut fused)!
+		mut gate := unsafe { fused[..width] }
+		up := unsafe { fused[width..] }
+		if ffn.use_gelu {
+			for i in 0 .. width {
+				gate[i] = gelu_with_half_rounding(gate[i]) * up[i]
+			}
+		} else {
+			silu_fused_mul_in_place(mut gate, up)
+		}
+		if ffn.sub_norm.len > 0 {
+			ensure_f32_buf(mut backend.scratch.gate, width)
+			mut normed := unsafe { backend.scratch.gate }
+			rms_norm_into(gate, ffn.sub_norm, ffn.sub_norm_eps, RmsNormOptions{
+				round_variance: true
+			}, mut normed)
+			backend.project_into(ffn.down, normed, mut out)!
+			return
+		}
+		backend.project_into(ffn.down, gate, mut out)!
+		return
 	}
-	for ; i < gate.len; i++ {
-		gate[i] = gate[i] * activated[i] * up[i]
+	ensure_f32_buf(mut backend.scratch.gate, width)
+	ensure_f32_buf(mut backend.scratch.up, width)
+	mut gate := unsafe { backend.scratch.gate }
+	mut up := unsafe { backend.scratch.up }
+	backend.project_into(ffn.gate, input, mut gate)!
+	backend.project_into(ffn.up, input, mut up)!
+	if ffn.use_gelu {
+		for i in 0 .. width {
+			gate[i] = gelu_with_half_rounding(gate[i]) * up[i]
+		}
+	} else {
+		silu_fused_mul_in_place(mut gate, up)
 	}
+	if ffn.sub_norm.len > 0 {
+		rms_norm_into(gate, ffn.sub_norm, ffn.sub_norm_eps, RmsNormOptions{
+			round_variance: true
+		}, mut up)
+		backend.project_into(ffn.down, up, mut out)!
+		return
+	}
+	backend.project_into(ffn.down, gate, mut out)!
 }
 
 struct ExpertRoute {
@@ -141,6 +175,32 @@ fn route_experts(logits []f32, count int) ![]ExpertRoute {
 		ranked[i].weight /= total
 	}
 	return ranked[..count]
+}
+
+fn (ffn &MoeFfn) project_into(input []f32, c Config, mut backend ProjectorHandle, mut out []f32) ! {
+	ensure_f32_buf(mut backend.scratch.moe_logits, ffn.router.rows)
+	mut logits := unsafe { backend.scratch.moe_logits }
+	backend.project_into(ffn.router, input, mut logits)!
+	routes := route_experts(logits, c.experts_used)!
+	backend.route_experts(ffn.experts, routes)!
+	unsafe {
+		C.memset(out.data, 0, uint(out.len) * sizeof(f32))
+	}
+	ensure_f32_buf(mut backend.scratch.moe_expert, out.len)
+	mut expert_out := unsafe { backend.scratch.moe_expert }
+	for route in routes {
+		ffn.experts[route.id].project_into(input, mut backend, mut expert_out)!
+		weight := route.weight * c.expert_scale
+		simd_axpy_in_place(weight, expert_out, mut out)
+	}
+	if ffn.shared_gate.len > 0 {
+		gate := sigmoid(simd_dot_f32(unsafe { &f32(input.data) }, unsafe { &f32(ffn.shared_gate.data) },
+			input.len))
+		ensure_f32_buf(mut backend.scratch.moe_shared, out.len)
+		mut shared_out := unsafe { backend.scratch.moe_shared }
+		ffn.shared.project_into(input, mut backend, mut shared_out)!
+		simd_axpy_in_place(gate, shared_out, mut out)
+	}
 }
 
 fn (ffn &MoeFfn) project(input []f32, c Config, mut backend Projector) ![]f32 {

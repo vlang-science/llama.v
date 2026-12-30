@@ -155,19 +155,30 @@ fn (w &WeightMatrix) check_input(input []f32) ! {
 }
 
 fn (w &WeightMatrix) row(index int) []f32 {
-	if !w.kind.is_quantized() {
-		offset := index * w.cols
-		return w.dense.data.data[offset..offset + w.cols].clone()
-	}
-	stride := w.cols / w.kind.block_elements() * w.kind.block_bytes()
-	offset := index * stride
 	mut out := []f32{len: w.cols}
-	decode_weights(w.packed[offset..offset + stride], w.kind, mut out)
+	w.row_into(index, mut out)
 	return out
 }
 
 @[direct_array_access]
+fn (w &WeightMatrix) row_into(index int, mut out []f32) {
+	if !w.kind.is_quantized() {
+		offset := index * w.cols
+		unsafe {
+			C.memcpy(out.data, &f32(w.dense.data.data.data) + offset, uint(w.cols) * sizeof(f32))
+		}
+		return
+	}
+	stride := w.cols / w.kind.block_elements() * w.kind.block_bytes()
+	offset := index * stride
+	decode_weights(w.packed[offset..offset + stride], w.kind, mut out)
+}
+
+@[direct_array_access]
 fn (w &WeightMatrix) apply_scales(mut output []f32) {
+	if w.scales.len == 0 {
+		return
+	}
 	if w.scales.len == 1 {
 		scale := w.scales[0]
 		s_v := simd.splat_f32x8(scale)
@@ -191,8 +202,18 @@ fn (w &WeightMatrix) apply_scales(mut output []f32) {
 	}
 }
 
-@[inline; noalloc]
-fn half_to_float(bits u16) f32 {
+const f16_lut = build_f16_lut()
+
+fn build_f16_lut() []f32 {
+	mut table := []f32{len: 65536}
+	for i in 0 .. 65536 {
+		table[i] = half_to_float_scalar(u16(i))
+	}
+	return table
+}
+
+@[inline]
+fn half_to_float_scalar(bits u16) f32 {
 	sign := u32(bits & 0x8000) << 16
 	exp := u32(bits >> 10) & 31
 	mantissa := u32(bits & 1023)
@@ -205,6 +226,11 @@ fn half_to_float(bits u16) f32 {
 		31 { math.f32_from_bits(sign | 0x7f800000 | (mantissa << 13)) }
 		else { math.f32_from_bits(sign | ((exp + 112) << 23) | (mantissa << 13)) }
 	}
+}
+
+@[direct_array_access; inline; noalloc]
+fn half_to_float(bits u16) f32 {
+	return f16_lut[bits]
 }
 
 @[inline]

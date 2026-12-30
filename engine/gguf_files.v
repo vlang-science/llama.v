@@ -14,10 +14,14 @@ fn close_mappings(mut mappings []ModelMapping) {
 }
 
 fn read_model_files(path string, max_bytes u64) !(Gguf, []ModelMapping) {
+	return read_model_files_with_options(path, max_bytes, MapOptions{})
+}
+
+fn read_model_files_with_options(path string, max_bytes u64, opts MapOptions) !(Gguf, []ModelMapping) {
 	if !os.is_file(path) {
 		return error('model file not found: ${path}')
 	}
-	first := map_model(path, max_bytes)!
+	first := map_model_with_options(path, max_bytes, opts)!
 	mut mappings := [first]
 	mut loaded := false
 	defer {
@@ -42,7 +46,7 @@ fn read_model_files(path string, max_bytes u64) !(Gguf, []ModelMapping) {
 			if !os.is_file(shard_path) {
 				return error('missing GGUF shard: ${shard_path}')
 			}
-			shard := map_model(shard_path, remaining)!
+			shard := map_model_with_options(shard_path, remaining, opts)!
 			mappings << shard
 			remaining -= shard.size
 			part := read_gguf_region(shard.data, shard.size)!
