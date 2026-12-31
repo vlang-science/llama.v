@@ -314,8 +314,10 @@ OpenCL compiles the embedded projection kernels at runtime on a 64-bit system wi
 ```sh
 v -prod -d opencl -o llama-v .
 ./llama-v --backend opencl -m models/stories260K.gguf -p 'Once upon a time' -n 8
-LLAMA_V_TEST_OPENCL=1 v -prod -d opencl test engine/projection_test.v engine/reference_test.v
+LLAMA_V_TEST_OPENCL=1 v -prod -d opencl test engine/projection_test.v engine/reference_test.v engine/offload_test.v
 ```
+
+On Linux, builds with `-d opencl` and threaded Boehm GC reserve `SIGRTMIN+5` to resume worker threads. This avoids a conflict with LLVM's `SIGXCPU` handler when using PoCL. If you embed the engine, leave this real-time signal available even when you select another backend at runtime.
 
 On Windows, use `v -prod -cc msvc -d use_bundled_libgc -d opencl -o llama-v.exe .`. Explicit `--backend opencl` searches for GPUs first, then accelerators, then CPU devices such as PoCL. `--gpu` requires a GPU when it selects OpenCL.
 

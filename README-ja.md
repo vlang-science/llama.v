@@ -272,8 +272,10 @@ OpenCL C 1.2 対応のデバイスコンパイラがある 64 ビット環境で
 ```sh
 v -prod -d opencl -o llama-v .
 ./llama-v --backend opencl -m models/stories260K.gguf -p 'Once upon a time' -n 8
-LLAMA_V_TEST_OPENCL=1 v -prod -d opencl test engine/projection_test.v engine/reference_test.v
+LLAMA_V_TEST_OPENCL=1 v -prod -d opencl test engine/projection_test.v engine/reference_test.v engine/offload_test.v
 ```
+
+Linux で `-d opencl` とマルチスレッド対応の Boehm GC を使ってビルドすると、GC はワーカースレッドの再開に `SIGRTMIN+5` を使います。PoCL が読み込む LLVM の `SIGXCPU` ハンドラーとの競合を防ぐためです。エンジンを組み込むアプリでは、実行時に別のバックエンドを選んでも、このリアルタイムシグナルを空けておいてください。
 
 Windows では `v -prod -cc msvc -d use_bundled_libgc -d opencl -o llama-v.exe .` でビルドします。`--backend opencl` は GPU、アクセラレーター、PoCL などの CPU デバイスの順で探します。`--gpu` で OpenCL が選ばれた場合は GPU が必要です。
 
