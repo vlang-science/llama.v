@@ -38,14 +38,8 @@ jobs:
             target: linux-x86_64-opencl
             backend: opencl
           - runner: macos-15
-            target: macos-arm64-cpu
-            backend: cpu
-          - runner: macos-15
-            target: macos-arm64-vulkan
-            backend: vulkan
-          - runner: macos-15
-            target: macos-arm64-metal
-            backend: metal
+            target: macos-arm64
+            backend: macos-all
           - runner: windows-2022
             target: windows-x86_64-cuda
             backend: cuda
@@ -59,31 +53,54 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Cache bootstrapped V
+        id: cache-v
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/v
+          key: v-${{ runner.os }}-${{ runner.arch }}-${{ env.V_REVISION }}-${{ env.VC_REVISION }}
+
       - name: Bootstrap V
         run: |
           build_temp="$RUNNER_TEMP"
+          v_exe=v
           if [[ "$RUNNER_OS" == Windows ]]; then
             build_temp=$(cygpath -am "$RUNNER_TEMP")
+            v_exe=v.exe
           fi
           compiler="$build_temp/v"
-          git init --quiet "$compiler"
-          git -C "$compiler" fetch --depth=1 https://github.com/vlang/v.git "$V_REVISION"
-          git -C "$compiler" checkout --quiet --detach FETCH_HEAD
-          git init --quiet "$compiler/vc"
-          git -C "$compiler/vc" fetch --depth=1 https://github.com/vlang/vc.git "$VC_REVISION"
-          git -C "$compiler/vc" checkout --quiet --detach FETCH_HEAD
+          if [[ ! -x "$compiler/$v_exe" ]]; then
+            rm -rf "$compiler"
+            git init --quiet "$compiler"
+            git -C "$compiler" fetch --depth=1 https://github.com/vlang/v.git "$V_REVISION"
+            git -C "$compiler" checkout --quiet --detach FETCH_HEAD
+            git init --quiet "$compiler/vc"
+            git -C "$compiler/vc" fetch --depth=1 https://github.com/vlang/vc.git "$VC_REVISION"
+            git -C "$compiler/vc" checkout --quiet --detach FETCH_HEAD
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              (cd "$compiler" && MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c "makev.bat -msvc --local")
+            else
+              make -C "$compiler" local=1
+            fi
+          fi
           if [[ "$RUNNER_OS" == Windows ]]; then
-            (cd "$compiler" && MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c "makev.bat -msvc --local")
             printf 'VFLAGS=-cc msvc -d use_bundled_libgc\n' >> "$GITHUB_ENV"
           else
-            make -C "$compiler" local=1
             printf 'VFLAGS=-d use_bundled_libgc\n' >> "$GITHUB_ENV"
           fi
           printf '%s\n' "$compiler" >> "$GITHUB_PATH"
           printf 'BUILD_TEMP=%s\n' "$build_temp" >> "$GITHUB_ENV"
           printf 'VMODULES=%s/vmodules\n' "$build_temp" >> "$GITHUB_ENV"
 
+      - name: Cache locked dependencies
+        id: cache-vmodules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vmodules
+          key: vmodules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('v.mod.lock') }}
+
       - name: Install locked dependencies
+        if: steps.cache-vmodules.outputs.cache-hit != 'true'
         run: |
           # The lockfile already records the Git sources and exact revisions.
           # Native Windows jq can emit CRLF even when invoked from Git Bash.
@@ -103,7 +120,7 @@ jobs:
         run: v fmt -verify *.v engine/*.v server/*.v
 
       - name: Run CPU tests
-        if: matrix.backend == 'cpu'
+        if: matrix.backend == 'cpu' || matrix.backend == 'macos-all'
         run: v -prod test .
 
       - name: Run tests in the Windows CUDA build
@@ -111,7 +128,7 @@ jobs:
         run: v -prod -d cuda_driver -d opencl test .
 
       - name: Run tests in the macOS Metal build
-        if: matrix.backend == 'metal'
+        if: matrix.backend == 'metal' || matrix.backend == 'macos-all'
         run: v -prod -d metal -d opencl test .
 
       - name: Install Linux Vulkan SDK and Mesa driver
@@ -140,7 +157,7 @@ jobs:
         run: LLAMA_V_TEST_OPENCL=1 v -prod -d opencl test engine/projection_test.v engine/reference_test.v engine/offload_test.v
 
       - name: Prepare macOS Vulkan dependencies
-        if: matrix.target == 'macos-arm64-vulkan'
+        if: matrix.backend == 'macos-all'
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           MOLTENVK_SHA256: f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
@@ -160,160 +177,202 @@ jobs:
           TARGET: ${{ matrix.target }}
           BACKEND: ${{ matrix.backend }}
         run: |
-          name="llama-v-$TARGET"
-          package="$BUILD_TEMP/$name"
-          mkdir -p "$package/models" "$package/licenses" dist
-          cp LICENSE "$package/"
-          cp licenses/llama.cpp.txt "$package/licenses/llama.cpp.txt"
-          cp "$VMODULES/vtl/LICENSE" "$package/licenses/VTL.txt"
-          cp "$VMODULES/vsl/LICENSE" "$package/licenses/VSL.txt"
-          cp "$BUILD_TEMP/v/LICENSE" "$package/licenses/V.txt"
-          cp "$BUILD_TEMP/v/thirdparty/libgc/gc.c" "$package/licenses/Boehm-GC-source.c"
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            cp "$BUILD_TEMP/v/thirdparty/libatomic_ops/LICENSE" "$package/licenses/libatomic-ops.txt"
-          fi
-          cp models/stories260K.gguf "$package/models/"
-          cp models/licenses/karpathy-MIT.txt "$package/licenses/stories260K.txt"
+          package_and_smoke() {
+            local target="$1"
+            local backend="$2"
+            local name="llama-v-$target"
+            local package="$BUILD_TEMP/$name"
+            mkdir -p "$package/models" "$package/licenses" dist
+            cp LICENSE "$package/"
+            cp licenses/llama.cpp.txt "$package/licenses/llama.cpp.txt"
+            cp "$VMODULES/vtl/LICENSE" "$package/licenses/VTL.txt"
+            cp "$VMODULES/vsl/LICENSE" "$package/licenses/VSL.txt"
+            cp "$BUILD_TEMP/v/LICENSE" "$package/licenses/V.txt"
+            cp "$BUILD_TEMP/v/thirdparty/libgc/gc.c" "$package/licenses/Boehm-GC-source.c"
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              cp "$BUILD_TEMP/v/thirdparty/libatomic_ops/LICENSE" "$package/licenses/libatomic-ops.txt"
+            fi
+            cp models/stories260K.gguf "$package/models/"
+            cp models/licenses/karpathy-MIT.txt "$package/licenses/stories260K.txt"
 
-          flags=(-prod)
-          executable=llama-v
-          if [[ "$BACKEND" == vulkan ]]; then
-            flags+=(-d vulkan)
-            if [[ "$RUNNER_OS" == macOS ]]; then
-              moltenvk="$BUILD_TEMP/moltenvk/MoltenVK"
-              mkdir -p "$package/lib"
-              cp "$moltenvk/LICENSE" "$package/licenses/MoltenVK.txt"
-              cp "$moltenvk/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib" "$package/lib/"
-              ln -s "$package/lib/libMoltenVK.dylib" "$BUILD_TEMP/moltenvk/libvulkan.dylib"
-              flags+=(-ldflags "-L$BUILD_TEMP/moltenvk -Wl,-rpath,@executable_path/lib")
+            local flags=(-prod)
+            local executable=llama-v
+            if [[ "$backend" == vulkan ]]; then
+              flags+=(-d vulkan)
+              if [[ "$RUNNER_OS" == macOS ]]; then
+                local moltenvk="$BUILD_TEMP/moltenvk/MoltenVK"
+                mkdir -p "$package/lib"
+                cp "$moltenvk/LICENSE" "$package/licenses/MoltenVK.txt"
+                cp "$moltenvk/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib" "$package/lib/"
+                ln -sf "$package/lib/libMoltenVK.dylib" "$BUILD_TEMP/moltenvk/libvulkan.dylib"
+                flags+=(-ldflags "-L$BUILD_TEMP/moltenvk -Wl,-rpath,@executable_path/lib")
+              fi
+            elif [[ "$backend" == cuda ]]; then
+              flags+=(-d cuda_driver -d opencl)
+              executable=llama-v.exe
+            elif [[ "$backend" == metal ]]; then
+              flags+=(-d metal -d opencl)
+            elif [[ "$backend" == opencl ]]; then
+              flags+=(-d opencl)
             fi
-          elif [[ "$BACKEND" == cuda ]]; then
-            flags+=(-d cuda_driver -d opencl)
-            executable=llama-v.exe
-          elif [[ "$BACKEND" == metal ]]; then
-            flags+=(-d metal -d opencl)
-          elif [[ "$BACKEND" == opencl ]]; then
-            flags+=(-d opencl)
-          fi
-          v "${flags[@]}" -o "$package/$executable" .
-          tar -czf "dist/$name.tar.gz" -C "$BUILD_TEMP" "$name"
+            v "${flags[@]}" -o "$package/$executable" .
+            tar -czf "dist/$name.tar.gz" -C "$BUILD_TEMP" "$name"
 
-          adapter="$PWD/tests/reference/adapters/stories-lora-a.gguf"
-          control_a="$PWD/tests/reference/adapters/stories-control-a.gguf"
-          control_b="$PWD/tests/reference/adapters/stories-control-b.gguf"
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            # Git Bash leaves a PATH:SCALE argument in Unix path syntax.
-            control_b=$(cygpath -am "$control_b")
-          fi
-          mkdir -p "$BUILD_TEMP/smoke"
-          tar -xzf "dist/$name.tar.gz" -C "$BUILD_TEMP/smoke"
-          cd "$BUILD_TEMP/smoke/$name"
-          args=(-m models/stories260K.gguf -p 'Once upon a time' -n 8)
-          actual=$(./"$executable" "${args[@]}" | tr -d '\r')
-          expected='Once upon a time, there was a little girl'
-          if [[ "$actual" != "$expected" ]]; then
-            printf 'Expected: %s\nActual: %s\n' "$expected" "$actual" >&2
-            exit 1
-          fi
-          actual=$(./"$executable" "${args[@]}" --model-draft models/stories260K.gguf \
-            --spec-type draft-simple | tr -d '\r')
-          test "$actual" = "$expected"
-          draft_args=("${args[@]}" --model-draft models/stories260K.gguf
-            --temp 0.8 --seed 42 --spec-draft-sampling probabilistic)
-          first=$(./"$executable" "${draft_args[@]}")
-          second=$(./"$executable" "${draft_args[@]}")
-          test -n "$first" && test "$first" = "$second"
-          ngram_args=(-m models/stories260K.gguf -c 96 -n 16
-            -p 'Once upon a time, there was a little girl. Once upon a time, there was a little girl. Once upon a time')
-          ordinary=$(./"$executable" "${ngram_args[@]}")
-          ngram=$(./"$executable" "${ngram_args[@]}" --spec-type ngram-simple \
-            --spec-ngram-simple-size-n 2 --spec-ngram-simple-size-m 4)
-          test "$ordinary" = "$ngram"
-          for method in ngram-map-k ngram-map-k4v; do
-            ngram=$(./"$executable" "${ngram_args[@]}" --spec-type "$method" \
-              "--spec-${method}-size-n" 2 "--spec-${method}-size-m" 4)
-            test "$ordinary" = "$ngram"
-          done
-          ngram=$(./"$executable" "${ngram_args[@]}" --spec-type ngram-mod \
-            --spec-ngram-mod-n-match 2 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 4)
-          test "$ordinary" = "$ngram"
-          for cache_flag in --lookup-cache-dynamic --lookup-cache-static; do
-            ngram=$(./"$executable" "${ngram_args[@]}" --spec-type ngram-cache \
-              "$cache_flag" lookup.bin)
-            test "$ordinary" = "$ngram"
-            test -s lookup.bin
-          done
-          dry_args=("${ngram_args[@]}" --dry-multiplier 1.5 --dry-sequence-breaker ':one')
-          dry=$(./"$executable" "${dry_args[@]}")
-          with_draft=$(./"$executable" "${dry_args[@]}" --model-draft models/stories260K.gguf)
-          test "$dry" = "$with_draft"
-          adaptive_args=("${args[@]}" --samplers 'min-p;adaptive-p' --adaptive-target 0.2 --seed 42)
-          adaptive=$(./"$executable" "${adaptive_args[@]}")
-          with_draft=$(./"$executable" "${adaptive_args[@]}" --model-draft models/stories260K.gguf)
-          test "$adaptive" = "$with_draft"
-          infill=$(./"$executable" "${args[@]}" --samplers 'top-k;infill;temperature' --top-k 8 | tr -d '\r')
-          test "$infill" = "$expected"
-          actual=$(./"$executable" -m models/stories260K.gguf -p 'Output: ' -n auto \
-            --model-draft models/stories260K.gguf --grammar 'root ::= "{\"ok\":true}"' | tr -d '\r')
-          test "$actual" = 'Output: {"ok":true}'
-          schema='{"type":"object","properties":{"ok":{"const":true}},"required":["ok"]}'
-          printf '%s\n' "$schema" > output-schema.json
-          schema_args=(-m models/stories260K.gguf -p 'Output: ' -n auto)
-          inline=$(./"$executable" "${schema_args[@]}" -j "$schema" | tr -d '\r')
-          from_file=$(./"$executable" "${schema_args[@]}" --json-schema-file output-schema.json | tr -d '\r')
-          test "$inline" = "$from_file"
-          jq -e '. == {"ok":true}' <<< "${inline#Output: }"
-          actual=$(./"$executable" -m models/stories260K.gguf -p 'Once upon a time' -n auto \
-            --grammar 'root ::= " girl!"' --grammar-trigger-word ' girl' | tr -d '\r')
-          test "$actual" = 'Once upon a time, there was a little girl!'
-          embed_args=(-m models/stories260K.gguf -p 'Once upon a time' --embedding --pooling mean)
-          base_vector=$(./"$executable" "${embed_args[@]}")
-          adapted_vector=$(./"$executable" "${embed_args[@]}" --lora "$adapter")
-          jq -e 'length == 1 and (.[0] | length) == 64' <<< "$base_vector"
-          jq -e 'length == 1 and (.[0] | length) == 64' <<< "$adapted_vector"
-          test "$adapted_vector" != "$base_vector"
-          steered_vector=$(./"$executable" "${embed_args[@]}" --control-vector "$control_a" \
-            --control-vector-scaled "$control_b:-0.5" --control-vector-layer-range 1 2)
-          jq -e 'length == 1 and (.[0] | length) == 64' <<< "$steered_vector"
-          test "$steered_vector" != "$base_vector"
-          if [[ "$BACKEND" == cuda ]]; then
-            # Validate selection even on runners without an NVIDIA driver or device.
-            if actual=$(./"$executable" --backend cuda "${args[@]}" 2> cuda.log | tr -d '\r'); then
-              test "$actual" = "$expected"
-              (cd "$GITHUB_WORKSPACE" && LLAMA_V_TEST_CUDA=1 \
-                v -prod -d cuda_driver -d opencl test engine/offload_test.v)
-            else
-              cat cuda.log
-              grep -Eq '^llama-v: (NVIDIA CUDA driver unavailable|CUDA (initialize driver|find device 0): CUDA_ERROR_NO_DEVICE)' cuda.log
+            local adapter="$PWD/tests/reference/adapters/stories-lora-a.gguf"
+            local control_a="$PWD/tests/reference/adapters/stories-control-a.gguf"
+            local control_b="$PWD/tests/reference/adapters/stories-control-b.gguf"
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              # Git Bash leaves a PATH:SCALE argument in Unix path syntax.
+              control_b=$(cygpath -am "$control_b")
             fi
-          elif [[ "$BACKEND" == metal ]]; then
-            if actual=$(./"$executable" --backend metal "${args[@]}" 2> metal.log); then
+            mkdir -p "$BUILD_TEMP/smoke"
+            tar -xzf "dist/$name.tar.gz" -C "$BUILD_TEMP/smoke"
+            (
+              cd "$BUILD_TEMP/smoke/$name"
+              args=(-m models/stories260K.gguf -p 'Once upon a time' -n 8)
+              actual=$(./"$executable" "${args[@]}" | tr -d '\r')
+              expected='Once upon a time, there was a little girl'
+              if [[ "$actual" != "$expected" ]]; then
+                printf 'Expected: %s\nActual: %s\n' "$expected" "$actual" >&2
+                exit 1
+              fi
+              actual=$(./"$executable" "${args[@]}" --model-draft models/stories260K.gguf \
+                --spec-type draft-simple | tr -d '\r')
               test "$actual" = "$expected"
-              (cd "$GITHUB_WORKSPACE" && LLAMA_V_TEST_METAL=1 \
-                v -prod -d metal test engine/projection_test.v engine/reference_test.v engine/offload_test.v)
-            else
-              cat metal.log
-              grep -Fxq 'llama-v: Metal device unavailable' metal.log
-              printf '::notice::Metal inference requires an exposed Metal device\n'
-            fi
-          fi
-          if [[ "$BACKEND" == opencl || "$BACKEND" == metal || "$BACKEND" == cuda ]]; then
-            if actual=$(./"$executable" --backend opencl "${args[@]}" 2> opencl.log | tr -d '\r'); then
-              cat opencl.log
-              test "$actual" = "$expected"
-            elif [[ "$BACKEND" != opencl ]] &&
-              grep -Eq '^llama-v: OpenCL (runtime|platform|device) unavailable[[:space:]]*$' opencl.log; then
-              printf '::notice::OpenCL inference requires an exposed OpenCL device\n'
-            else
-              cat opencl.log
-              exit 1
-            fi
+              draft_args=("${args[@]}" --model-draft models/stories260K.gguf
+                --temp 0.8 --seed 42 --spec-draft-sampling probabilistic)
+              first=$(./"$executable" "${draft_args[@]}")
+              second=$(./"$executable" "${draft_args[@]}")
+              test -n "$first" && test "$first" = "$second"
+              ngram_args=(-m models/stories260K.gguf -c 96 -n 16
+                -p 'Once upon a time, there was a little girl. Once upon a time, there was a little girl. Once upon a time')
+              ordinary=$(./"$executable" "${ngram_args[@]}")
+              ngram=$(./"$executable" "${ngram_args[@]}" --spec-type ngram-simple \
+                --spec-ngram-simple-size-n 2 --spec-ngram-simple-size-m 4)
+              test "$ordinary" = "$ngram"
+              for method in ngram-map-k ngram-map-k4v; do
+                ngram=$(./"$executable" "${ngram_args[@]}" --spec-type "$method" \
+                  "--spec-${method}-size-n" 2 "--spec-${method}-size-m" 4)
+                test "$ordinary" = "$ngram"
+              done
+              ngram=$(./"$executable" "${ngram_args[@]}" --spec-type ngram-mod \
+                --spec-ngram-mod-n-match 2 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 4)
+              test "$ordinary" = "$ngram"
+              for cache_flag in --lookup-cache-dynamic --lookup-cache-static; do
+                ngram=$(./"$executable" "${ngram_args[@]}" --spec-type ngram-cache \
+                  "$cache_flag" lookup.bin)
+                test "$ordinary" = "$ngram"
+                test -s lookup.bin
+              done
+              dry_args=("${ngram_args[@]}" --dry-multiplier 1.5 --dry-sequence-breaker ':one')
+              dry=$(./"$executable" "${dry_args[@]}")
+              with_draft=$(./"$executable" "${dry_args[@]}" --model-draft models/stories260K.gguf)
+              test "$dry" = "$with_draft"
+              adaptive_args=("${args[@]}" --samplers 'min-p;adaptive-p' --adaptive-target 0.2 --seed 42)
+              adaptive=$(./"$executable" "${adaptive_args[@]}")
+              with_draft=$(./"$executable" "${adaptive_args[@]}" --model-draft models/stories260K.gguf)
+              test "$adaptive" = "$with_draft"
+              infill=$(./"$executable" "${args[@]}" --samplers 'top-k;infill;temperature' --top-k 8 | tr -d '\r')
+              test "$infill" = "$expected"
+              actual=$(./"$executable" -m models/stories260K.gguf -p 'Output: ' -n auto \
+                --model-draft models/stories260K.gguf --grammar 'root ::= "{\"ok\":true}"' | tr -d '\r')
+              test "$actual" = 'Output: {"ok":true}'
+              schema='{"type":"object","properties":{"ok":{"const":true}},"required":["ok"]}'
+              printf '%s\n' "$schema" > output-schema.json
+              schema_args=(-m models/stories260K.gguf -p 'Output: ' -n auto)
+              inline=$(./"$executable" "${schema_args[@]}" -j "$schema" | tr -d '\r')
+              from_file=$(./"$executable" "${schema_args[@]}" --json-schema-file output-schema.json | tr -d '\r')
+              test "$inline" = "$from_file"
+              jq -e '. == {"ok":true}' <<< "${inline#Output: }"
+              actual=$(./"$executable" -m models/stories260K.gguf -p 'Once upon a time' -n auto \
+                --grammar 'root ::= " girl!"' --grammar-trigger-word ' girl' | tr -d '\r')
+              test "$actual" = 'Once upon a time, there was a little girl!'
+              embed_args=(-m models/stories260K.gguf -p 'Once upon a time' --embedding --pooling mean)
+              base_vector=$(./"$executable" "${embed_args[@]}")
+              adapted_vector=$(./"$executable" "${embed_args[@]}" --lora "$adapter")
+              jq -e 'length == 1 and (.[0] | length) == 64' <<< "$base_vector"
+              jq -e 'length == 1 and (.[0] | length) == 64' <<< "$adapted_vector"
+              test "$adapted_vector" != "$base_vector"
+              steered_vector=$(./"$executable" "${embed_args[@]}" --control-vector "$control_a" \
+                --control-vector-scaled "$control_b:-0.5" --control-vector-layer-range 1 2)
+              jq -e 'length == 1 and (.[0] | length) == 64' <<< "$steered_vector"
+              test "$steered_vector" != "$base_vector"
+              if [[ "$backend" == cuda ]]; then
+                # Validate selection even on runners without an NVIDIA driver or device.
+                if actual=$(./"$executable" --backend cuda "${args[@]}" 2> cuda.log | tr -d '\r'); then
+                  test "$actual" = "$expected"
+                  (cd "$GITHUB_WORKSPACE" && LLAMA_V_TEST_CUDA=1 \
+                    v -prod -d cuda_driver -d opencl test engine/offload_test.v)
+                else
+                  cat cuda.log
+                  grep -Eq '^llama-v: (NVIDIA CUDA driver unavailable|CUDA (initialize driver|find device 0): CUDA_ERROR_NO_DEVICE)' cuda.log
+                fi
+              elif [[ "$backend" == metal ]]; then
+                if actual=$(./"$executable" --backend metal "${args[@]}" 2> metal.log); then
+                  test "$actual" = "$expected"
+                  (cd "$GITHUB_WORKSPACE" && LLAMA_V_TEST_METAL=1 \
+                    v -prod -d metal test engine/projection_test.v engine/reference_test.v engine/offload_test.v)
+                else
+                  cat metal.log
+                  grep -Fxq 'llama-v: Metal device unavailable' metal.log
+                  printf '::notice::Metal inference requires an exposed Metal device\n'
+                fi
+              fi
+              if [[ "$backend" == opencl || "$backend" == metal || "$backend" == cuda ]]; then
+                if actual=$(./"$executable" --backend opencl "${args[@]}" 2> opencl.log | tr -d '\r'); then
+                  cat opencl.log
+                  test "$actual" = "$expected"
+                elif [[ "$backend" != opencl ]] &&
+                  grep -Eq '^llama-v: OpenCL (runtime|platform|device) unavailable[[:space:]]*$' opencl.log; then
+                  printf '::notice::OpenCL inference requires an exposed OpenCL device\n'
+                else
+                  cat opencl.log
+                  exit 1
+                fi
+              fi
+            )
+          }
+
+          if [[ "$BACKEND" == macos-all ]]; then
+            package_and_smoke macos-arm64-cpu cpu
+            package_and_smoke macos-arm64-vulkan vulkan
+            package_and_smoke macos-arm64-metal metal
+          else
+            package_and_smoke "$TARGET" "$BACKEND"
           fi
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: matrix.backend != 'macos-all'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: llama-v-${{ matrix.target }}
           path: dist/llama-v-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - if: matrix.backend == 'macos-all'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: llama-v-macos-arm64-cpu
+          path: dist/llama-v-macos-arm64-cpu.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - if: matrix.backend == 'macos-all'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: llama-v-macos-arm64-vulkan
+          path: dist/llama-v-macos-arm64-vulkan.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - if: matrix.backend == 'macos-all'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: llama-v-macos-arm64-metal
+          path: dist/llama-v-macos-arm64-metal.tar.gz
           if-no-files-found: error
           overwrite: true
           retention-days: 7
