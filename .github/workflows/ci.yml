@@ -53,54 +53,31 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Cache bootstrapped V
-        id: cache-v
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/v
-          key: v-${{ runner.os }}-${{ runner.arch }}-${{ env.V_REVISION }}-${{ env.VC_REVISION }}
-
       - name: Bootstrap V
         run: |
           build_temp="$RUNNER_TEMP"
-          v_exe=v
           if [[ "$RUNNER_OS" == Windows ]]; then
             build_temp=$(cygpath -am "$RUNNER_TEMP")
-            v_exe=v.exe
           fi
           compiler="$build_temp/v"
-          if [[ ! -x "$compiler/$v_exe" ]]; then
-            rm -rf "$compiler"
-            git init --quiet "$compiler"
-            git -C "$compiler" fetch --depth=1 https://github.com/vlang/v.git "$V_REVISION"
-            git -C "$compiler" checkout --quiet --detach FETCH_HEAD
-            git init --quiet "$compiler/vc"
-            git -C "$compiler/vc" fetch --depth=1 https://github.com/vlang/vc.git "$VC_REVISION"
-            git -C "$compiler/vc" checkout --quiet --detach FETCH_HEAD
-            if [[ "$RUNNER_OS" == Windows ]]; then
-              (cd "$compiler" && MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c "makev.bat -msvc --local")
-            else
-              make -C "$compiler" local=1
-            fi
-          fi
+          git init --quiet "$compiler"
+          git -C "$compiler" fetch --depth=1 https://github.com/vlang/v.git "$V_REVISION"
+          git -C "$compiler" checkout --quiet --detach FETCH_HEAD
+          git init --quiet "$compiler/vc"
+          git -C "$compiler/vc" fetch --depth=1 https://github.com/vlang/vc.git "$VC_REVISION"
+          git -C "$compiler/vc" checkout --quiet --detach FETCH_HEAD
           if [[ "$RUNNER_OS" == Windows ]]; then
+            (cd "$compiler" && MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c "makev.bat -msvc --local")
             printf 'VFLAGS=-cc msvc -d use_bundled_libgc\n' >> "$GITHUB_ENV"
           else
+            make -C "$compiler" local=1
             printf 'VFLAGS=-d use_bundled_libgc\n' >> "$GITHUB_ENV"
           fi
           printf '%s\n' "$compiler" >> "$GITHUB_PATH"
           printf 'BUILD_TEMP=%s\n' "$build_temp" >> "$GITHUB_ENV"
           printf 'VMODULES=%s/vmodules\n' "$build_temp" >> "$GITHUB_ENV"
 
-      - name: Cache locked dependencies
-        id: cache-vmodules
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/vmodules
-          key: vmodules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('v.mod.lock') }}
-
       - name: Install locked dependencies
-        if: steps.cache-vmodules.outputs.cache-hit != 'true'
         run: |
           # The lockfile already records the Git sources and exact revisions.
           # Native Windows jq can emit CRLF even when invoked from Git Bash.
