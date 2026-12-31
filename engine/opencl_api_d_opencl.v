@@ -2,6 +2,13 @@ module engine
 
 import dl
 
+// PoCL initializes LLVM, whose fatal signal handlers include SIGXCPU.
+// Select Boehm's real-time restart signal at GC_INIT, before OpenCL loads.
+// Leave the suspend signal and the process CPU time limit unchanged.
+$if linux && gcboehm ?&& !no_gc_threads ? {
+	#flag -DGC_SIG_THR_RESTART=SIGRTMIN+5
+}
+
 const cl_device_not_found = i32(-1)
 const cl_invalid_value = i32(-30)
 const cl_platform_not_found = i32(-1001)

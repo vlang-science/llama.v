@@ -7,6 +7,19 @@ import json2
 import math
 import vtl
 
+$if linux && opencl ?&& gcboehm ?&& !no_gc_threads ? {
+	@[c_extern]
+	fn C.GC_get_thr_restart_signal() int
+}
+
+fn test_opencl_gc_restart_signal_does_not_conflict_with_llvm() {
+	$if linux && opencl ?&& gcboehm ?&& !no_gc_threads ? {
+		// Check the initialized collector even when no GC happens during the
+		// parallel projection test. LLVM can replace the SIGXCPU handler.
+		assert C.GC_get_thr_restart_signal() != int(os.Signal.xcpu)
+	}
+}
+
 fn projection_test_backend() !ProjectionDevice {
 	// CUDA tests require an explicit opt-in so the CUDA package can also be
 	// tested on Windows runners without an NVIDIA GPU.
