@@ -377,8 +377,9 @@ fn load_model(source &Gguf, options ModelOptions) !Model {
 	lora_budget := source.check_weight_budget(budget_options)!
 	mut layout := source.with_weight_scales()!
 	c := read_config(&layout, architecture)!
-	if options.gpu_kv_type != none && !options.gpu_attention {
-		return error('--gpu-kv-type requires --gpu-attention')
+	options.validate_kv_types()!
+	if c.bidirectional && options.host_kv_type != .fp32 {
+		return error('compact host KV requires a causal decoder')
 	}
 	if requested := options.n_gpu_layers {
 		layout.offload = new_offload_layout(source, c.layers, requested, options)!
@@ -719,7 +720,11 @@ mut:
 }
 
 struct KvCache {
+	kv_type GpuKvType
+	// Logical F32 layer bases map to the corresponding packed word offsets.
+	packed_offsets map[int]int
 mut:
+	packed        []u32
 	keys          []f32
 	values        []f32
 	recurrent     []LayerState
@@ -757,22 +762,23 @@ fn (c Config) cache_layer_width(layer int) int {
 	return if c.delta.recurrent(layer) || c.short_conv.recurrent(layer) { 0 } else { c.kv_size }
 }
 
-fn (c Config) max_cache_positions(max_bytes u64) i64 {
+fn (c Config) max_cache_positions(max_bytes u64, kind GpuKvType) i64 {
 	per_position, recurrent := c.cache_elements()
 	element_limit := i64(max_bytes / sizeof(f32))
 	if recurrent > element_limit {
 		return 0
 	}
-	return if per_position == 0 {
-		i64(c.context)
-	} else {
-		math.min(i64(c.context), math.min(i64(max_int) / per_position,
-			(element_limit - recurrent) / (2 * per_position)))
-	}
+	if per_position == 0 { return i64(c.context) }
+	words := c.host_kv_words(kind)
+	// Even for packed storage the layer offsets use logical F32 indices.
+	stride := if kind == .fp32 { per_position } else { math.max(per_position, words) }
+	return math.min(i64(c.context), math.min(i64(max_int) / stride,
+		(element_limit - recurrent) / words))
 }
 
 @[params]
 struct CacheOptions {
+	kv_type        GpuKvType
 	rollback_slots int
 }
 
@@ -785,11 +791,23 @@ fn new_cache(c Config, positions int, max_bytes u64, options CacheOptions) !KvCa
 	steps := stride * slots
 	extra_bytes := u64(base + steps) * sizeof(f32)
 	if base > max_int || steps > max_int || extra_bytes > max_bytes
-		|| i64(positions) > c.max_cache_positions(max_bytes - extra_bytes) {
+		|| i64(positions) > c.max_cache_positions(max_bytes - extra_bytes, options.kv_type) {
 		return error('inference cache exceeds the model cache capacity with a ${max_bytes}-byte budget; choose a smaller --ctx-size')
 	}
 	per_position, _ := c.cache_elements()
-	elements := per_position * positions
+	elements := if options.kv_type == .fp32 { int(per_position * positions) } else { 0 }
+	mut offsets := map[int]int{}
+	mut packed_words := 0
+	if options.kv_type != .fp32 {
+		mut layer_base := 0
+		for i in 0 .. c.layers {
+			width := c.cache_layer_width(i)
+			if width == 0 { continue }
+			offsets[layer_base] = packed_words
+			packed_words += positions * c.layer_kv_words(i, options.kv_type)
+			layer_base += positions * width
+		}
+	}
 	mut recurrent := []LayerState{len: c.layers}
 	for index in 0 .. c.layers {
 		if c.delta.recurrent(index) {
@@ -804,10 +822,13 @@ fn new_cache(c Config, positions int, max_bytes u64, options CacheOptions) !KvCa
 		}
 	}
 	return KvCache{
-		keys:      []f32{len: int(elements)}
-		values:    []f32{len: int(elements)}
-		recurrent: recurrent
-		rollback:  RecurrentRollback{
+		kv_type:        options.kv_type
+		packed_offsets: offsets
+		packed:         []u32{len: packed_words}
+		keys:           []f32{len: elements}
+		values:         []f32{len: elements}
+		recurrent:      recurrent
+		rollback:       RecurrentRollback{
 			slots:  if stride > 0 { slots } else { 0 }
 			stride: int(stride)
 			base:   []f32{len: int(base)}
@@ -1044,6 +1065,24 @@ fn attention_into(query []f32, keys []f32, values []f32, c Config, position int,
 		return
 	}
 
+	attention_rows_into(query, DenseKvRows{ keys: keys, values: values }, c, n_pos, mask,
+		mut result, mut scores)
+}
+
+// Share the SIMD reduction and mask handling across dense and compact KV.
+// The F32 fast paths above and FlashAttention still read contiguous F32 rows.
+@[direct_array_access]
+fn attention_rows_into[T](query []f32, rows T, c Config, n_pos int, mask AttentionMask, mut result []f32, mut scores []f32) {
+	mut scratch := unsafe { scores[n_pos..] }
+	$if T is PackedKvRows {
+		scratch = scratch[..c.head_size]
+	}
+	scale := causal_attention_scale(c)
+	group_size := c.heads / c.kv_heads
+	head_size := c.head_size
+	attention_cap := c.gemma.attention_cap
+	qp := unsafe { &f32(query.data) }
+	rp := unsafe { &f32(result.data) }
 	unsafe {
 		C.memset(rp, 0, uint(c.q_size) * sizeof(f32))
 	}
@@ -1051,15 +1090,15 @@ fn attention_into(query []f32, keys []f32, values []f32, c Config, position int,
 	for head in 0 .. c.heads {
 		q_start := head * head_size
 		q_ptr := unsafe { qp + q_start }
-		kv_head := (head / group_size) * head_size
+		kv_head := head / group_size
 		for time in 0 .. n_pos {
 			row := if mask.rows.len > 0 { mask.rows[time] } else { time }
 			if mask.cells.len > 0 && mask.cells[row].position < mask.first_position {
 				scores[time] = f32(math.inf(-1))
 				continue
 			}
-			offset := row * kv_size + kv_head
-			score := simd_dot_f32(q_ptr, unsafe { kp + offset }, head_size) * scale
+			k_head := rows.head(row, kv_head, c, 0, mut scratch)
+			score := simd_dot_f32(q_ptr, unsafe { &f32(k_head.data) }, head_size) * scale
 			scores[time] = if attention_cap > 0 {
 				attention_cap * f32(math.tanh(score * inverse_cap))
 			} else {
@@ -1075,7 +1114,8 @@ fn attention_into(query []f32, keys []f32, values []f32, c Config, position int,
 		for time in 0 .. n_pos {
 			w := scores[time]
 			row := if mask.rows.len > 0 { mask.rows[time] } else { time }
-			v_ptr := unsafe { vp + row * kv_size + kv_head }
+			v_head := rows.head(row, kv_head, c, 1, mut scratch)
+			v_ptr := unsafe { &f32(v_head.data) }
 			wv := simd.splat_f32x8(w)
 			mut j := 0
 			for ; j + 8 <= head_size; j += 8 {
@@ -1100,7 +1140,7 @@ fn (layer &AttentionWeights) project(normed []f32, c Config, position int, conte
 		cache.shared.capacity, cache.shared_rows[position]
 	}
 	layer_start := cache_offset * stride
-	q, gate := layer.cache_query(normed, c, layer_start + row * c.kv_size, cosine, sine,
+	q, gate := layer.cache_query(normed, c, layer_start, row, cosine, sine,
 		mut cache, mut backend)!
 	return layer.project_cached(q, gate, c, position, position + 1, layer_start, window, cache, mut backend)
 }
@@ -1153,7 +1193,7 @@ fn (layer &AttentionWeights) project_handle_into(normed []f32, c Config, positio
 	} else if c.phi3 || c.prescale_query {
 		float32.scal_unitary(f32(1) / math.sqrtf(f32(c.head_size)), mut q)
 	}
-	cache.write_kv(layer_start + row * c.kv_size, k, v)
+	cache.write_kv(layer_start, row, c, k, v)!
 
 	if isnil(cache.shared) && cache.cells.len == 0 && !isnil(layer.wo) {
 		if plan := backend.plan {
@@ -1174,7 +1214,7 @@ fn (layer &AttentionWeights) project_handle_into(normed []f32, c Config, positio
 	}
 
 	ensure_f32_buf(mut backend.scratch.attended, c.q_size)
-	ensure_f32_cap(mut backend.scratch.scores, position + 1)
+	ensure_f32_cap(mut backend.scratch.scores, cache.kv_type.score_buffer_len(position + 1, c.head_size))
 	mut attended := unsafe { backend.scratch.attended }
 	mut scores := unsafe { backend.scratch.scores }
 	if isnil(cache.shared) {
@@ -1214,14 +1254,20 @@ fn (layer &AttentionWeights) project_handle_into(normed []f32, c Config, positio
 	add_bias(mut out, layer.o_bias)
 }
 
-fn (layer &AttentionWeights) cache_query(normed []f32, c Config, token_start int, cosine []f32, sine []f32, mut cache KvCache, mut backend Projector) !([]f32, []f32) {
+fn (layer &AttentionWeights) cache_query(normed []f32, c Config, base int, row int, cosine []f32, sine []f32, mut cache KvCache, mut backend Projector) !([]f32, []f32) {
 	q, k, v, gate := layer.positioned_qkv(normed, c, cosine, sine, mut backend)!
-	cache.write_kv(token_start, k, v)
+	cache.write_kv(base, row, c, k, v)!
 	return q, gate
 }
 
 @[direct_array_access]
-fn (mut cache KvCache) write_kv(token_start int, k []f32, v []f32) {
+fn (mut cache KvCache) write_kv(base int, row int, c Config, k []f32, v []f32) ! {
+	if cache.kv_type != .fp32 {
+		start := cache.packed_offset(base, row, c)
+		cache.kv_type.pack_row(mut cache.packed[start..], k, v, c.head_size)!
+		return
+	}
+	token_start := base + row * c.kv_size
 	bytes := uint(k.len) * sizeof(f32)
 	if isnil(cache.shared) {
 		unsafe {
@@ -1332,7 +1378,7 @@ fn (layer &AttentionWeights) finish_attention(mut attended []f32, gate []f32, c 
 
 fn attend_dense_cache(query []f32, c Config, position int, end_position int, layer_start int, window int, cache &KvCache) []f32 {
 	mut result := []f32{len: c.q_size}
-	mut scores := []f32{len: end_position}
+	mut scores := []f32{len: cache.kv_type.score_buffer_len(end_position, c.head_size)}
 	attend_dense_cache_into(query, c, position, end_position, layer_start, window, cache, mut result,
 		mut scores)
 	return result
@@ -1359,13 +1405,25 @@ fn attend_dense_cache_into_pool(query []f32, c Config, position int, end_positio
 	if c.alibi_slopes.len > 0 && cache.cells.len > 0 {
 		cells = cache.cells[..end_position]
 	}
+	mask := AttentionMask{
+		cells:          cells
+		first_position: first_position
+		query_position: cache.logical_position(position)
+	}
+	if cache.kv_type != .fp32 {
+		begin := cache.packed_offset(layer_start, first, c)
+		limit := cache.packed_offset(layer_start, end_position, c)
+		rows := PackedKvRows{
+			data:  cache.packed[begin..limit]
+			kind:  cache.kv_type
+			words: cache.kv_type.head_words(c.head_size)
+		}
+		attention_rows_into(query, rows, c, end_position - first, mask, mut result, mut scores)
+		return
+	}
 	start := layer_start + first * c.kv_size
 	attention_into_pool(query, unsafe { cache.keys[start..end] }, unsafe { cache.values[start..end] },
-		c, end_position - first - 1, AttentionMask{
-			cells:          cells
-			first_position: first_position
-			query_position: cache.logical_position(position)
-		}, mut result, mut scores, pool, thread_limit)
+		c, end_position - first - 1, mask, mut result, mut scores, pool, thread_limit)
 }
 
 @[params]

@@ -219,7 +219,7 @@ fn (m &Model) forward_batch_tile(entries []BatchStepEntry, mut backend Projector
 			}
 			mut cache := unsafe { entry.cache }
 			layer_start := cache_offset * entry.context_cap
-			cache.write_kv(layer_start + entry.position * c.kv_size, kt, vt)
+			cache.write_kv(layer_start, entry.position, c, kt, vt)!
 		}
 
 		// Batched causal FlashAttention across all B query tokens.
@@ -233,7 +233,9 @@ fn (m &Model) forward_batch_tile(entries []BatchStepEntry, mut backend Projector
 			total_pos += i64(p)
 		}
 		attn_work := total_pos * i64(c.heads) * i64(c.head_size)
-		if !isnil(backend.pool) && c.gemma.attention_cap == 0 && c.alibi_slopes.len == 0
+		// The parallel FlashAttention kernel reads raw F32 key and value pointers.
+		// Compact rows keep the batched projections and use the row reader below.
+		if m.options.host_kv_type == .fp32 && !isnil(backend.pool) && c.gemma.attention_cap == 0 && c.alibi_slopes.len == 0
 			&& c.head_size >= 32 && attn_work >= attention_parallel_work_threshold * 4 {
 			limit := effective_thread_limit(backend.threads)
 			workers := math.min(limit, batch)
@@ -280,7 +282,7 @@ fn (m &Model) forward_batch_tile(entries []BatchStepEntry, mut backend Projector
 				}
 			}
 		} else {
-			ensure_f32_cap(mut backend.scratch.scores, max_pos)
+			ensure_f32_cap(mut backend.scratch.scores, m.options.host_kv_type.score_buffer_len(max_pos, c.head_size))
 			mut scores := unsafe { backend.scratch.scores }
 			for t in 0 .. batch {
 				entry := entries[t]

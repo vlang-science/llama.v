@@ -12,6 +12,7 @@ pub mut:
 	dynamic_experts          bool
 	gpu_attention            bool
 	gpu_kv_type              ?GpuKvType
+	host_kv_type             GpuKvType
 	max_model_bytes          u64 = model_byte_limit
 	max_decoded_weight_bytes u64 = f32_weight_byte_limit
 	max_gpu_weight_bytes     u64 = model_byte_limit
@@ -228,7 +229,7 @@ pub fn (model &Model) context_limit() int {
 }
 
 pub fn (model &Model) max_cache_positions() i64 {
-	return model.config.max_cache_positions(model.options.max_cache_bytes)
+	return model.config.max_cache_positions(model.options.max_cache_bytes, model.options.host_kv_type)
 }
 
 pub fn (mut model Model) tokenize(text string, limit int, options TokenizeOptions) ![]int {
@@ -325,6 +326,7 @@ fn (mut model Model) new_inference_context(positions int, options ContextOptions
 		KvCache{}
 	} else {
 		new_cache(model.config, positions, model.options.max_cache_bytes,
+			kv_type:        model.options.host_kv_type
 			rollback_slots: options.recurrent_rollback_slots
 		)!
 	}
@@ -346,6 +348,11 @@ pub struct BatchLogits {
 pub:
 	position int
 	logits   []f32
+}
+
+// Bytes allocated for host KV, recurrent state and rollback buffers.
+pub fn (context &Context) cache_bytes() u64 {
+	return context.cache.storage_bytes()
 }
 
 // decode_step appends a single token and returns a borrowed scratch slice of

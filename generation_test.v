@@ -153,3 +153,25 @@ fn test_gpu_cache_storage_flags() ! {
 		assert false, 'invalid GPU KV options accepted'
 	}
 }
+
+fn test_host_kv_options() ! {
+	for i, name in ['f32', 'f16', 'q8_0'] {
+		opts := parse_options(['-m', 'm', '--host-kv-type', name])!
+		assert int(opts.engine.host_kv_type) == i
+		assert opts.engine.gpu_kv_type == none
+	}
+	hybrid := parse_options(['-m', 'm', '--gpu-attention', '--n-gpu-layers', 'auto', '--host-kv-type',
+		'f16'])!
+	assert hybrid.engine.host_kv_type == .fp16
+	alias := parse_options(['-m', 'm', '-ngl', '2', '--host-kv-type', 'q8_0', '--gpu-attention'])!
+	assert alias.engine.n_gpu_layers? == 2
+	assert alias.engine.host_kv_type == .q8_0
+	for flags in [['--host-kv-type', 'q4_0'], ['--host-kv-type', 'f32', '--host-kv-type', 'f16'],
+		['--host-kv-type', 'q8_0', '--gpu-kv-type', 'f16', '--gpu-attention', '--n-gpu-layers',
+			'1']] {
+		mut args := ['-m', 'm']
+		args << flags
+		parse_options(args) or { continue }
+		assert false, 'invalid host KV options accepted'
+	}
+}

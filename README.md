@@ -231,15 +231,18 @@ For a model larger than available VRAM, start with `--n-gpu-layers auto` on a GP
 | `--gpu-experts dynamic` | Start with the same budget as `auto` and reuse GPU slots for experts recently selected more often in each layer. |
 | `--gpu-experts 0,3,7` | Place just those routed IDs on GPU in each offloaded layer. The router still selects its normal top-k. |
 | `--gpu-attention` | Run causal attention and keep the KV cache on GPU for offloaded full-attention layers. |
-| `--gpu-kv-type TYPE` | Choose `f32` (default), `f16` or `q8_0` for both keys and values. Requires `--gpu-attention`. |
+| `--host-kv-type TYPE` | Store keys and values in RAM as `f32` (default), `f16` or `q8_0`. Works on CPU and with GPU offload. |
+| `--gpu-kv-type TYPE` | Set GPU KV storage with `--gpu-attention`. Defaults to the host format. |
 | `--cpu-moe` | With layer placement, run routed experts on CPU. The router projection follows the block. |
 | `--gpu-budget-mib N` | Cap GPU weights in MiB. Device workspace and headroom also have to fit in available memory. |
 
 A positive count or `auto` selects the first compiled GPU backend when no backend is specified. Omitting `--n-gpu-layers` keeps the existing backend behavior. In V, pass `backend: .cuda, n_gpu_layers: -1` to `engine.open_model` for automatic placement. Use `cpu_moe: true` to keep routed experts in RAM.
 
-Use these options with a positive layer count or `auto`. Choose one of `--gpu-experts` and `--cpu-moe` for MoE. An empty `gpu_experts: []int{}` enables automatic placement in V. Set `gpu_attention: true` for a single causal context. Multi-sequence batch contexts still use host attention and require omitting `--gpu-attention`.
+Use GPU attention and expert placement with a positive layer count or `auto`. Choose one of `--gpu-experts` and `--cpu-moe` for MoE. An empty `gpu_experts: []int{}` enables automatic placement in V. Set `gpu_attention: true` for a single causal context. Multi-sequence batch contexts still use host attention and require omitting `--gpu-attention`.
 
-For a smaller GPU cache, add `--gpu-attention --gpu-kv-type f16` or `--gpu-attention --gpu-kv-type q8_0`. In V, set `gpu_kv_type: .fp16` or `.q8_0` with `gpu_attention: true`. F16 halves the GPU KV storage. Q8_0 uses about 27% of F32 for head widths divisible by 32. Both can change the generated tokens. The CPU keeps an F32 copy for snapshots, so the host cache budget stays the same.
+For a single sequence, use `--host-kv-type q8_0` to save RAM. With `--gpu-attention`, the GPU reuses the same packed rows. Leave `--gpu-kv-type` unset or match the compact host format. To compress only the GPU cache, keep the host default and use `--gpu-attention --gpu-kv-type q8_0`. F16 halves KV storage. Q8_0 uses about 27% of F32 for head widths divisible by 32. Both can change generated tokens. Recurrent state stays F32.
+
+In V, pass `host_kv_type: .fp16` or `.q8_0` to `engine.open_model`. Use `gpu_kv_type` with `gpu_attention: true` for an explicit GPU format. `model.max_cache_positions()` accounts for the host format and `context.cache_bytes()` reports the allocated host cache including rollback buffers. Multi-sequence and shared batch contexts require F32 host KV.
 
 For adaptive placement in V, set `dynamic_experts: true` and leave `gpu_experts` unset. With `--gpu-experts`, the CLI prints CPU and GPU route counts, completed replacements and their transfer volume to stderr. The same counters are available from `context.expert_stats()`. Compare `auto` and `dynamic` with the same prompt and budget. Repeated routes can benefit, while frequent uploads can increase latency.
 
@@ -342,7 +345,7 @@ For text batches with single-axis attention and no recurrent state, use `remove_
 
 For Qwen3.5 and LFM2, set `recurrent_rollback_slots` when creating a context to undo a suffix of the latest eligible decode. Use `Context.rollback_recurrent` for one sequence or `BatchContext.remove_sequence_range` for a batch slot. [Recurrent rollback limits and tests](docs/engine-parity.md#recurrent-state-rollback)
 
-`context.save_state` returns versioned bytes for the KV cache, recurrent state and last logits. Use `context.restore_state` with the same GGUF files and a context that can fit the saved prefix. `context.logits` retrieves the restored logits. [State round-trip example](engine_api_test.v)
+`context.save_state` returns versioned bytes for the KV cache, recurrent state and last logits. Use `context.restore_state` with the same GGUF files, host KV format and enough capacity for the saved prefix. `context.logits` retrieves the restored logits. [State round-trip example](engine_api_test.v)
 
 - Little-endian GGUF v2 and v3 with `llama`, `qwen2`, `qwen3`, `qwen3moe`, text-only `qwen35` and `qwen35moe`, `qwen3vl` for Qwen3-VL and Qwen3-ASR, `gemma`, `gemma2`, `gemma3`, dense and routed `gemma4` text layers, `gemma-embedding`, `gemma-embedding2`, `gpt2`, `phi3`, `bitnet`, or dense causal `lfm2` layers. For a split model, pass the first `*-00001-of-*.gguf` file to `-m` and keep the remaining shards in the same directory. Qwen3.5 alternates gated full attention with Gated DeltaNet. The CPU updates its recurrent state, and the selected backend runs its projections.
 - GGUF loading validates the storage layouts of all 36 tensor types in the pinned reference. Q4_1 and Q5_1 projections use Q8_1 activations. [Tensor and projection checks](docs/engine-parity.md#auxiliary-gguf-tensors-and-q8_1-projections)

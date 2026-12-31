@@ -70,16 +70,35 @@ fn (mut context Context) snapshot_digest(position int) ![]u8 {
 }
 
 fn (context &Context) snapshot_size(position int, header_size int, has_logits bool) !int {
-	attention, recurrent := context.model.config.cache_elements()
+	_, recurrent := context.model.config.cache_elements()
+	words := context.model.config.host_kv_words(context.cache.kv_type)
 	logits := if has_logits { context.model.tokenizer.tokens.len } else { 0 }
-	size := header_size + (2 * attention * position + recurrent + logits) * i64(sizeof(f32)) + sha256.size
+	size := header_size + (words * position + recurrent + logits) * i64(sizeof(f32)) + sha256.size
 	if size > max_int {
 		return error('context snapshot exceeds the supported byte range')
 	}
 	return int(size)
 }
 
-// Return views of the populated cache rows, followed by recurrent state.
+// Compact snapshots prefix the F32 recurrent state with each layer's
+// populated packed rows. Omit unused capacity so a larger context can
+// restore the same bytes without requantizing Q8_0 scales.
+fn (context &Context) snapshot_packed(position int) [][]u32 {
+	mut arrays := [][]u32{}
+	kind := context.cache.kv_type
+	if kind == .fp32 { return arrays }
+	c := context.model.config
+	mut offset := 0
+	for i in 0 .. c.layers {
+		words := c.layer_kv_words(i, kind)
+		if words == 0 { continue }
+		arrays << context.cache.packed[offset..offset + position * words]
+		offset += context.capacity * words
+	}
+	return arrays
+}
+
+// Return the F32 cache rows and recurrent state in the original order.
 fn (context &Context) snapshot_cache(position int) [][]f32 {
 	mut arrays := [][]f32{}
 	c := context.model.config
@@ -109,7 +128,7 @@ fn (context &Context) snapshot_cache(position int) [][]f32 {
 		if c.delta.recurrent(layer) || c.short_conv.recurrent(layer) {
 			arrays << state.history
 			arrays << state.memory
-		} else if width > 0 {
+		} else if width > 0 && context.cache.kv_type == .fp32 {
 			start := offset * context.capacity
 			end := start + position * width
 			arrays << unsafe { context.cache.keys[start..end] }
@@ -162,7 +181,8 @@ pub fn (mut context Context) save_state() ![]u8 {
 	for i, value in state_magic.bytes() {
 		data[i] = value
 	}
-	binary.little_endian_put_u32_at(mut data, version, 4)
+	// Versions 1-3 retain their exact encoding for the default F32 format.
+	binary.little_endian_put_u32_at(mut data, version | (u32(context.cache.kv_type) << 8), 4)
 	binary.little_endian_put_u32_at(mut data, u32(context.position), 8)
 	for i, value in model_digest {
 		data[12 + i] = value
@@ -181,6 +201,12 @@ pub fn (mut context Context) save_state() ![]u8 {
 	mut arrays := context.snapshot_cache(context.position)
 	arrays << context.last_logits
 	mut offset := header_size
+	for words in context.snapshot_packed(context.position) {
+		for word in words {
+			binary.little_endian_put_u32_at(mut data, word, offset)
+			offset += 4
+		}
+	}
 	for values in arrays {
 		for value in values {
 			binary.little_endian_put_u32_at(mut data, math.f32_bits(value), offset)
@@ -201,7 +227,11 @@ pub fn (mut context Context) restore_state(data []u8) ! {
 	if data.len < state_header_size + sha256.size || data[..4].bytestr() != state_magic {
 		return error('unsupported context snapshot header')
 	}
-	version := binary.little_endian_u32_at(data, 4)
+	format := binary.little_endian_u32_at(data, 4)
+	if format >> 8 != u32(context.cache.kv_type) {
+		return error('snapshot host KV type does not match the destination context')
+	}
+	version := format & 0xff
 	position := binary.little_endian_u32_at(data, 8)
 	if position > u32(context.capacity) {
 		return error('snapshot exceeds the destination context capacity')
@@ -254,6 +284,13 @@ pub fn (mut context Context) restore_state(data []u8) ! {
 	context.last_logits = []f32{len: logit_count}
 	arrays << context.last_logits
 	mut offset := header_size
+	mut packed := context.snapshot_packed(int(position))
+	for mut words in packed {
+		for i in 0 .. words.len {
+			words[i] = binary.little_endian_u32_at(data, offset)
+			offset += 4
+		}
+	}
 	for mut values in arrays {
 		for i in 0 .. values.len {
 			values[i] = math.f32_from_bits(binary.little_endian_u32_at(data, offset))

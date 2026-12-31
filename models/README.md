@@ -281,9 +281,11 @@ This example caps weights at 6 GiB on an 8 GiB device. Available memory can redu
 
 To try adaptive placement, change `--gpu-experts auto` to `--gpu-experts dynamic` in the command above. Both start with the same GPU memory budget. Each layer can replace a resident expert with a more frequently selected one. The router still selects eight experts. Check the replacement count and MiB transferred on stderr. A layer with zero or all experts on the GPU needs no replacements.
 
-With `--gpu-attention`, add `--gpu-kv-type f16` or `--gpu-kv-type q8_0` for longer contexts. At a capacity of 2,048 tokens, the ten full-attention layers need 80 MiB for F32 KV, 40 MiB for F16 or 21.25 MiB for Q8_0 on the GPU. Short CLI requests allocate fewer rows. The host still stores F32 KV and recurrent state. Compact formats can change the answer.
+With `--gpu-attention`, add `--gpu-kv-type f16` or `--gpu-kv-type q8_0` for longer contexts. At a capacity of 2,048 tokens, the ten full-attention layers need 80 MiB for F32 KV, 40 MiB for F16 or 21.25 MiB for Q8_0 on the GPU. Short CLI requests allocate fewer rows. The default host cache keeps F32 KV and recurrent state. Compact formats can change the answer.
 
-The **UD-Q2_K_XL** variant is a smaller download (12.16 GB). The Metal example below caps GPU weights at 2 GiB. Compare the three KV formats by changing `q8_0` to `f16` or `f32` while keeping the same GGUF and prompt.
+For lower RAM usage, add `--host-kv-type q8_0` to the CUDA example or use the Metal example below. GPU attention inherits that format. With the default 128 MiB host cache budget, 2,048 positions fit with F16 or Q8_0. This budget excludes model weights and GPU memory. [Host cache sizing](../docs/engine-parity.md#host-kv-storage)
+
+The **UD-Q2_K_XL** variant is a smaller download (12.16 GB). The Metal example below caps GPU weights at 2 GiB. With `--auto`, the engine caps the requested capacity at the host budget. On Apple M4 this example allocated 6,282 KV positions (127.99 MiB including recurrent state) and stopped after the short answer. This checks allocation and stopping behavior. Long-prompt quality remains untested.
 
 ```bash
 revision=bc014a17be43adabd7066b7a86075ff935c6a4e2
@@ -293,8 +295,8 @@ curl -fL "https://huggingface.co/unsloth/Qwen3.5-35B-A3B-GGUF/resolve/$revision/
 printf '%s  %s\n' '855b8d11f4b52e7ea4b9eeea2fbe3555c4d96d5b7b74702b6144810db3e77270' "models/$file" |
   shasum -a 256 -c - &&
 ./llama-v -m "models/$file" --backend metal --n-gpu-layers auto \
-  --gpu-experts dynamic --gpu-attention --gpu-kv-type q8_0 \
-  --gpu-budget-mib 2048 --cache-budget-mib 256 -c 2048 -n 8 --temp 0 \
+  --gpu-experts dynamic --gpu-attention --host-kv-type q8_0 \
+  --gpu-budget-mib 2048 -c 8192 --auto --temp 0 \
   -p $'<|im_start|>user\n2+2=?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n'
 ```
 

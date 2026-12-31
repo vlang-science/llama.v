@@ -121,3 +121,134 @@ fn test_kv_upload_sends_history_only_after_a_gap() ! {
 		}
 	}
 }
+
+fn test_host_cache_35b_budget_counts_packed_rows_and_recurrent_memory() ! {
+	c := Config{
+		layers:    40
+		context:   32768
+		heads:     16
+		kv_heads:  2
+		kv_size:   512
+		head_size: 256
+		delta:     DeltaConfig{ interval: 4, kernel: 4, head_size: 128, key_heads: 16, value_heads: 32 }
+	}
+	// Qwen3.5-35B has 30 recurrent blocks and 10 attention blocks.
+	for i, kind in [GpuKvType.fp32, .fp16, .q8_0] {
+		row_bytes := [40960, 20480, 10880][i]
+		budget := u64(30 * (524288 + 24576) * 4) + u64(row_bytes) * 2048
+		assert c.max_cache_positions(cache_byte_limit, kind) == [1668, 3337, 6282][i]
+		assert c.max_cache_positions(budget, kind) == 2048
+		assert c.max_cache_positions(budget - 1, kind) == 2047
+		new_cache(c, 2048, budget - 1, kv_type: kind) or {
+			assert err.msg().contains('cache capacity')
+			continue
+		}
+		assert false, 'insufficient host cache budget accepted'
+	}
+}
+
+fn test_packed_host_upload_reuses_exact_words_after_a_gap() ! {
+	c := Config{ layers: 2, context: 4, heads: 1, kv_heads: 1, head_size: 32, q_size: 32, kv_size: 32 }
+	for kind in [GpuKvType.fp16, .q8_0] {
+		mut cache := new_cache(c, 4, cache_byte_limit, kv_type: kind)!
+		mut plan := AttentionPlan{ kv_type: kind }
+		plan.add('layer', AttentionShape{ query: 32, kv: 32, heads: 1 }, 4, DeviceMemory{ backend: .cuda })!
+		mut probe := &KvUploadProbe{}
+		mut handle := ProjectorHandle{ projector: probe }
+		base := c.kv_size * c.context
+		words := kind.head_words(32)
+		for i in 0 .. 3 {
+			cache.write_kv(base, i, c, []f32{len: 32, init: f32(index + i)}, []f32{len: 32, init: f32(i - index)})!
+		}
+		handle.device_attention('layer', []f32{len: 32}, c, 2, base, 0, &cache, &plan)!
+		assert probe.restore == cache.packed[4 * words..6 * words]
+		assert probe.input[probe.input.len - words..] == cache.packed[6 * words..7 * words]
+	}
+}
+
+fn test_model_rejects_conflicting_kv_formats_and_compact_batch_contexts() ! {
+	path := os.join_path(@VMODROOT, 'models', 'stories260K.gguf')
+	if _ := open_model(path,
+		gpu_attention: true
+		n_gpu_layers:  1
+		host_kv_type:  .q8_0
+		gpu_kv_type:   .fp16
+	) {
+		assert false, 'host and device formats must agree for compact KV'
+	} else {
+		assert err.msg().contains('--host-kv-type')
+	}
+	mut model := open_model(path, host_kv_type: .fp16)!
+	defer { model.close() or { panic(err) } }
+	if _ := model.new_batch_context({
+		0: 8
+		1: 8
+	}) {
+		assert false, 'compact host KV with multiple sequences accepted'
+	} else {
+		assert err.msg().contains('single sequence')
+	}
+	if _ := model.new_shared_batch_context({
+		0: 8
+		1: 8
+	}, 8) {
+		assert false, 'compact host KV with shared rows accepted'
+	}
+}
+
+fn test_compact_prefill_across_tiles_and_prefix_reuse() ! {
+	path := os.join_path(@VMODROOT, 'models', 'stories260K.gguf')
+	tokens := []int{len: prefill_batch_tile + 5, init: 1 + index % 19}
+	for kind in [GpuKvType.fp16, .q8_0] {
+		mut model := open_model(path, host_kv_type: kind, threads: 2)!
+		defer { model.close() or { panic(err) } }
+		mut batched := model.new_context(tokens.len + 1)!
+		defer { batched.close() }
+		mut serial := model.new_context(tokens.len + 1)!
+		defer { serial.close() }
+		assert model.supports_batched_prefill(batched.backend)
+		batched.decode(tokens)!
+		assert batched.cache.keys.len == 0 && batched.cache.values.len == 0
+		assert batched.cache.packed.len > 0
+		// Replace the suffix across the tile boundary, then append one token
+		// through the same scratch-based decode path used by the CLI.
+		keep := prefill_batch_tile - 1
+		batched.truncate_prefix(keep)!
+		suffix := [20, 21, 22]
+		batched.decode(suffix)!
+		for token in tokens[..keep] {
+			serial.decode_step(token)!
+		}
+		for token in suffix {
+			serial.decode_step(token)!
+		}
+		got := batched.decode_step(23)!
+		expected := serial.decode_step(23)!
+		assert batched.position() == serial.position()
+		assert got.len == model.vocab_size()
+		for i, value in got {
+			assert math.abs(value - expected[i]) < 1e-4
+		}
+	}
+}
+
+fn test_compact_kv_budget_includes_rollback_and_tail_padding() ! {
+	c := Config{
+		context:   64
+		layers:    4
+		head_size: 34
+		kv_size:   68
+		kv_heads:  2
+		delta:     DeltaConfig{ interval: 2, kernel: 2, head_size: 4, key_heads: 1, value_heads: 2 }
+	}
+	// Two scales, nine words for keys and nine for values per KV head.
+	_, recurrent := c.cache_elements()
+	budget := u64(16 * 2 * 2 * 20 + recurrent) * 4 + c.rollback_bytes(3, 16)
+	cache := new_cache(c, 16, budget, kv_type: .q8_0, rollback_slots: 3)!
+	assert cache.storage_bytes() == budget
+	new_cache(c, 16, budget - 1, kv_type: .q8_0, rollback_slots: 3) or {
+		assert err.msg().contains('cache capacity')
+		return
+	}
+	assert false, 'rollback buffers exceeded the budget'
+}

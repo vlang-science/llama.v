@@ -52,6 +52,20 @@ fn test_gemma4_shared_cache_uses_the_matching_attention_width() ! {
 	assert c.gemma4.cache_width == 16
 	cache := new_cache(c, 32, cache_byte_limit)!
 	assert cache.keys.len == 32 * 16 && cache.values.len == cache.keys.len
+	for kind in [GpuKvType.fp16, .q8_0] {
+		mut compact := new_cache(c, 32, cache_byte_limit, kv_type: kind)!
+		assert compact.packed_offsets.len == 2
+		for owner in 0 .. 2 {
+			layer := c.gemma4.layers[owner]
+			shape := layer.layer_config(c)
+			values := []f32{len: shape.kv_size, init: f32(owner + 1)}
+			compact.write_kv(layer.cache_offset * 32, 0, shape, values, values)!
+			shared := c.gemma4.layers[owner + 2]
+			row := compact.packed_offset(shared.cache_offset * 32, 0, shared.layer_config(c))
+			assert compact.packed[row] != 0
+		}
+		assert compact.packed.len == 32 * (c.layer_kv_words(0, kind) + c.layer_kv_words(1, kind))
+	}
 	mut invalid_meta := g.meta.clone()
 	invalid_meta['gemma4.attention.head_count_kv'] = [u32(2), 1, 1, 1]
 	bad := Gguf{ meta: invalid_meta }
